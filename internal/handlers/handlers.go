@@ -4,12 +4,19 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
+	"net/netip"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -19,8 +26,51 @@ type LookupRequest struct {
 	Target string `json:"target"`
 }
 
+var (
+	httpClient = &http.Client{Timeout: 5 * time.Second}
+
+	// MAX_CONCURRENT_SCANS limits simultaneous nmap processes (default 2).
+	scans = newScanSlots(envInt("MAX_CONCURRENT_SCANS", 2))
+)
+
+func envInt(key string, fallback int) int {
+	if v, err := strconv.Atoi(os.Getenv(key)); err == nil && v > 0 {
+		return v
+	}
+	return fallback
+}
+
 func Index(c *fiber.Ctx) error {
 	return c.SendFile("./templates/index.html")
+}
+
+func Health(c *fiber.Ctx) error {
+	return c.SendString("ok")
+}
+
+// parseTarget reads the JSON body and resolves the target, writing the
+// appropriate error response when it fails.
+func parseTarget(c *fiber.Ctx) (*Target, error) {
+	req := new(LookupRequest)
+	if err := c.BodyParser(req); err != nil {
+		return nil, c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid payload"})
+	}
+	t, err := ResolveTarget(c.UserContext(), req.Target)
+	if err != nil {
+		return nil, c.Status(targetErrorStatus(err)).JSON(fiber.Map{"error": err.Error()})
+	}
+	return t, nil
+}
+
+func targetErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, ErrForbiddenTarget):
+		return fiber.StatusForbidden
+	case errors.Is(err, ErrUnresolvable):
+		return fiber.StatusUnprocessableEntity
+	default:
+		return fiber.StatusBadRequest
+	}
 }
 
 // ======================================================
@@ -28,125 +78,117 @@ func Index(c *fiber.Ctx) error {
 // ======================================================
 
 func LookupDNS(c *fiber.Ctx) error {
-
 	req := new(LookupRequest)
-
 	if err := c.BodyParser(req); err != nil {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "invalid payload",
-		})
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid payload"})
+	}
+	// DNS only issues queries, so private answers are fine to show here.
+	host, err := NormalizeTarget(req.Target)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	ips, _ := net.LookupIP(req.Target)
-	mxRecords, _ := net.LookupMX(req.Target)
-	nsRecords, _ := net.LookupNS(req.Target)
+	ctx, cancel := context.WithTimeout(c.UserContext(), 5*time.Second)
+	defer cancel()
 
-	var ipList []string
-	var mxList []string
-	var nsList []string
+	ipList, mxList, nsList := []string{}, []string{}, []string{}
 
-	for _, ip := range ips {
-		ipList = append(ipList, ip.String())
+	if addr, err := netip.ParseAddr(host); err == nil {
+		ipList = append(ipList, addr.String())
+		return c.JSON(fiber.Map{"ips": ipList, "mx": mxList, "ns": nsList})
 	}
 
-	for _, mx := range mxRecords {
-		mxList = append(mxList, mx.Host)
-	}
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		if ips, err := resolver.LookupNetIP(ctx, "ip", host); err == nil {
+			for _, ip := range ips {
+				ipList = append(ipList, ip.Unmap().String())
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if mx, err := resolver.LookupMX(ctx, host); err == nil {
+			for _, r := range mx {
+				mxList = append(mxList, strings.TrimSuffix(r.Host, "."))
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if ns, err := resolver.LookupNS(ctx, host); err == nil {
+			for _, r := range ns {
+				nsList = append(nsList, strings.TrimSuffix(r.Host, "."))
+			}
+		}
+	}()
+	wg.Wait()
 
-	for _, ns := range nsRecords {
-		nsList = append(nsList, ns.Host)
-	}
-
-	return c.JSON(fiber.Map{
-		"ips": ipList,
-		"mx":  mxList,
-		"ns":  nsList,
-	})
+	return c.JSON(fiber.Map{"ips": ipList, "mx": mxList, "ns": nsList})
 }
 
 // ======================================================
-// WHOIS (CORRIGIDO)
+// WHOIS / GEO
 // ======================================================
 
+type ipAPIResponse struct {
+	Status     string  `json:"status"`
+	Org        string  `json:"org"`
+	Country    string  `json:"country"`
+	AS         string  `json:"as"`
+	City       string  `json:"city"`
+	RegionName string  `json:"regionName"`
+	Lat        float64 `json:"lat"`
+	Lon        float64 `json:"lon"`
+}
+
 func LookupWhois(c *fiber.Ctx) error {
-
-	req := new(LookupRequest)
-
-	if err := c.BodyParser(req); err != nil {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "invalid payload",
-		})
+	t, err := parseTarget(c)
+	if t == nil {
+		return err
 	}
 
-	ips, _ := net.LookupIP(req.Target)
-
-	whoisInfo := fiber.Map{
-		"owner":   "N/A",
-		"country": "N/A",
-		"as":      "N/A",
-		"city":    "N/A",
-		"region":  "N/A",
-		"lat":     0,
-		"lon":     0,
+	info := fiber.Map{
+		"owner": "N/A", "country": "N/A", "as": "N/A",
+		"city": "N/A", "region": "N/A", "lat": 0, "lon": 0,
 	}
 
-	if len(ips) == 0 {
-		return c.JSON(whoisInfo)
-	}
+	ctx, cancel := context.WithTimeout(c.UserContext(), 5*time.Second)
+	defer cancel()
 
-	client := &http.Client{
-		Timeout: 5 * time.Second,
-	}
-
+	// ip-api.com's free tier is HTTP only.
 	url := fmt.Sprintf(
-		"http://ip-api.com/json/%s?fields=status,message,org,country,as,city,regionName,lat,lon",
-		ips[0].String(),
+		"http://ip-api.com/json/%s?fields=status,org,country,as,city,regionName,lat,lon",
+		t.PrimaryAddr(),
 	)
-
-	resp, err := client.Get(url)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	resp, err := httpClient.Do(req)
 	if err != nil {
-		return c.JSON(whoisInfo)
+		log.Printf("whois %s: %v", t.Host, err)
+		return c.JSON(info)
 	}
 	defer resp.Body.Close()
 
-	var result map[string]interface{}
-
-	if json.NewDecoder(resp.Body).Decode(&result) == nil {
-
-		if status, ok := result["status"].(string); ok && status != "success" {
-			return c.JSON(whoisInfo)
-		}
-
-		if v, ok := result["org"].(string); ok {
-			whoisInfo["owner"] = v
-		}
-
-		if v, ok := result["country"].(string); ok {
-			whoisInfo["country"] = v
-		}
-
-		if v, ok := result["as"].(string); ok {
-			whoisInfo["as"] = v
-		}
-
-		if v, ok := result["city"].(string); ok {
-			whoisInfo["city"] = v
-		}
-
-		if v, ok := result["regionName"].(string); ok {
-			whoisInfo["region"] = v
-		}
-
-		if v, ok := result["lat"].(float64); ok {
-			whoisInfo["lat"] = v
-		}
-
-		if v, ok := result["lon"].(float64); ok {
-			whoisInfo["lon"] = v
-		}
+	var r ipAPIResponse
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil || r.Status != "success" {
+		return c.JSON(info)
 	}
 
-	return c.JSON(whoisInfo)
+	set := func(k, v string) {
+		if v != "" {
+			info[k] = v
+		}
+	}
+	set("owner", r.Org)
+	set("country", r.Country)
+	set("as", r.AS)
+	set("city", r.City)
+	set("region", r.RegionName)
+	info["lat"], info["lon"] = r.Lat, r.Lon
+
+	return c.JSON(info)
 }
 
 // ======================================================
@@ -154,185 +196,245 @@ func LookupWhois(c *fiber.Ctx) error {
 // ======================================================
 
 func LookupSSL(c *fiber.Ctx) error {
-
-	req := new(LookupRequest)
-
-	if err := c.BodyParser(req); err != nil {
-		return c.Status(400).JSON(fiber.Map{
-			"error": "invalid payload",
-		})
+	t, err := parseTarget(c)
+	if t == nil {
+		return err
 	}
 
-	certInfo := fiber.Map{
-		"active": false,
+	serverName := t.Host
+	if t.IsIP() {
+		serverName = "" // no SNI for IP literals
 	}
 
-	conn, err := tls.DialWithDialer(
-		&net.Dialer{
-			Timeout: 5 * time.Second,
-		},
-		"tcp",
-		fmt.Sprintf("%s:443", req.Target),
-		&tls.Config{
-			InsecureSkipVerify: true,
-		},
+	// Dial the already-validated address (not the name) so DNS cannot
+	// change between validation and connection.
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	conn, err := tls.DialWithDialer(dialer, "tcp",
+		net.JoinHostPort(t.PrimaryAddr().String(), "443"),
+		&tls.Config{ServerName: serverName, InsecureSkipVerify: true}, // verified below
 	)
+	if err != nil {
+		return c.JSON(fiber.Map{"active": false})
+	}
+	defer conn.Close()
 
-	if err == nil {
+	state := conn.ConnectionState()
+	if len(state.PeerCertificates) == 0 {
+		return c.JSON(fiber.Map{"active": false})
+	}
+	cert := state.PeerCertificates[0]
 
-		cert := conn.ConnectionState().PeerCertificates[0]
+	inter := x509.NewCertPool()
+	for _, ic := range state.PeerCertificates[1:] {
+		inter.AddCert(ic)
+	}
+	_, verr := cert.Verify(x509.VerifyOptions{DNSName: serverName, Intermediates: inter})
 
-		certInfo = fiber.Map{
-			"active": true,
-			"issuer": cert.Issuer.CommonName,
-			"days_left": int(
-				time.Until(cert.NotAfter).Hours() / 24,
-			),
-		}
-
-		conn.Close()
+	issuer := cert.Issuer.CommonName
+	if issuer == "" && len(cert.Issuer.Organization) > 0 {
+		issuer = cert.Issuer.Organization[0]
 	}
 
-	return c.JSON(certInfo)
+	return c.JSON(fiber.Map{
+		"active":    true,
+		"valid":     verr == nil,
+		"issuer":    issuer,
+		"subject":   cert.Subject.CommonName,
+		"not_after": cert.NotAfter.UTC().Format(time.RFC3339),
+		"days_left": int(time.Until(cert.NotAfter).Hours() / 24),
+		"tls":       tls.VersionName(state.Version),
+	})
 }
 
 // ======================================================
-// NMAP STREAM
+// NMAP STREAM (SSE)
 // ======================================================
 
-func StreamScan(c *fiber.Ctx) error {
+const nmapPorts = "21,22,25,53,80,110,111,123,135,139,143,161,389,443,445,465,587,631,993,995,1025,1433,1521,1723,1883,2049,2082,2083,2086,2087,2095,2096,2181,2375,2376,3000,3001,3306,3389,4443,5432,5601,5672,5900,5985,5986,6379,6443,6667,7001,7070,7443,7777,8000,8008,8080,8081,8088,8443,8888,9000,9090,9091,9200,9300,9443,10000,11211,15672,27017"
 
-	target := strings.TrimSpace(c.Query("target"))
+type portResult struct {
+	Port    string `json:"port"`
+	Status  string `json:"status"`
+	Service string `json:"service"`
+	Version string `json:"version"`
+}
 
-	if target == "" {
-		return c.Status(400).SendString("missing target")
+// sseWriter serialises events from several goroutines and remembers the
+// first write error (the client went away).
+type sseWriter struct {
+	mu  sync.Mutex
+	w   *bufio.Writer
+	err error
+}
+
+func (s *sseWriter) send(event, data string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return s.err
 	}
+	// SSE data must not contain raw newlines.
+	data = strings.ReplaceAll(data, "\n", " ")
+	if _, err := fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, data); err != nil {
+		s.err = err
+		return err
+	}
+	s.err = s.w.Flush()
+	return s.err
+}
 
+func setSSEHeaders(c *fiber.Ctx) {
 	c.Set("Content-Type", "text/event-stream")
 	c.Set("Cache-Control", "no-cache")
 	c.Set("Connection", "keep-alive")
-	c.Set("Transfer-Encoding", "chunked")
+	c.Set("X-Accel-Buffering", "no")
+}
 
+// SSEError answers with a single error event. EventSource cannot read the
+// body of a non-200 response, so errors are delivered as events instead.
+func SSEError(c *fiber.Ctx, msg string) error {
+	setSSEHeaders(c)
+	return c.SendString(fmt.Sprintf("event: scan-error\ndata: %s\n\n", msg))
+}
+
+func StreamScan(c *fiber.Ctx) error {
+	t, err := ResolveTarget(c.UserContext(), c.Query("target"))
+	if err != nil {
+		return SSEError(c, err.Error())
+	}
+
+	client := ClientIP(c)
+	if err := scans.acquire(client); err != nil {
+		return SSEError(c, err.Error())
+	}
+
+	addr := t.PrimaryAddr().String()
+	log.Printf("scan start client=%s target=%s addr=%s", client, t.Host, addr)
+
+	setSSEHeaders(c)
 	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+		defer scans.release(client)
 
-		ctx, cancel := context.WithTimeout(
-			context.Background(),
-			2*time.Minute,
-		)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 
-		cmd := exec.CommandContext(
-			ctx,
-			"nmap",
-			"-Pn",
-			"-sV",
-			"--version-light",
-			"-T4",
+		out := &sseWriter{w: w}
+
+		// Scan the validated IP, never the hostname, so a DNS change cannot
+		// redirect nmap to an internal address after validation.
+		args := []string{
+			"-Pn", "-sV", "--version-light", "-T4",
 			"--stats-every", "1s",
-			"--min-rate", "2000",
-			"--max-retries", "1",
-			"--host-timeout", "2m",
-			"--open",
-			"-oN", "-",
-			"-p",
-			"21,22,25,53,80,110,111,123,135,139,143,161,389,443,445,465,587,631,993,995,1025,1433,1521,1723,1883,2049,2082,2083,2086,2087,2095,2096,2181,2375,2376,3000,3001,3306,3389,4443,5432,5601,5672,5900,5985,5986,6379,6443,6667,7001,7070,7443,7777,8000,8008,8080,8081,8088,8443,8888,9000,9090,9091,9200,9300,9443,10000,11211,15672,27017",
-			target,
-		)
+			"--min-rate", "1000", "--max-retries", "1",
+			"--host-timeout", "110s",
+			"--open", "-oN", "-",
+			"-p", nmapPorts,
+		}
+		if t.PrimaryAddr().Is6() {
+			args = append(args, "-6")
+		}
+		args = append(args, addr)
+		cmd := exec.CommandContext(ctx, "nmap", args...)
 
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
-			fmt.Fprintf(w, "event: error\ndata: failed stdout\n\n")
-			w.Flush()
+			_ = out.send("scan-error", "scanner unavailable")
 			return
 		}
-
 		stderr, err := cmd.StderrPipe()
 		if err != nil {
-			fmt.Fprintf(w, "event: error\ndata: failed stderr\n\n")
-			w.Flush()
+			_ = out.send("scan-error", "scanner unavailable")
 			return
 		}
-
 		if err := cmd.Start(); err != nil {
-			fmt.Fprintf(w, "event: error\ndata: failed start nmap\n\n")
-			w.Flush()
+			log.Printf("nmap start: %v", err)
+			_ = out.send("scan-error", "scanner unavailable")
 			return
 		}
 
-		// progress
+		// Progress lines come from stderr ("About 42.00% done").
+		var wg sync.WaitGroup
+		wg.Add(1)
 		go func() {
-			scanner := bufio.NewScanner(stderr)
-			for scanner.Scan() {
-				line := scanner.Text()
-
-				if strings.Contains(line, "About") && strings.Contains(line, "%") {
-
-					start := strings.Index(line, "About ")
-					end := strings.Index(line, "%")
-
-					if start != -1 && end != -1 && end > start {
-						percent := strings.TrimSpace(line[start+6 : end])
-
-						fmt.Fprintf(w, "event: progress\ndata: %s\n\n", percent)
-						w.Flush()
+			defer wg.Done()
+			sc := bufio.NewScanner(stderr)
+			for sc.Scan() {
+				if p, ok := parseProgress(sc.Text()); ok {
+					if out.send("progress", p) != nil {
+						cancel() // client disconnected: stop nmap
 					}
 				}
 			}
 		}()
 
-		openPorts := []fiber.Map{}
-		scanner := bufio.NewScanner(stdout)
-
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-
-			if strings.Contains(line, "/tcp") && strings.Contains(line, "open") {
-
-				fields := strings.Fields(line)
-
-				if len(fields) >= 3 {
-
-					portNum := strings.Split(fields[0], "/")[0]
-					service := fields[2]
-
-					version := ""
-					if len(fields) > 3 {
-						version = strings.Join(fields[3:], " ")
-					}
-
-					openPorts = append(openPorts, fiber.Map{
-						"port":    portNum,
-						"status":  "open",
-						"service": service,
-						"version": version,
-					})
-
-					portJson, _ := json.Marshal(fiber.Map{
-						"port":    portNum,
-						"status":  "open",
-						"service": service,
-						"version": version,
-					})
-
-					fmt.Fprintf(w, "event: port\ndata: %s\n\n", string(portJson))
-					w.Flush()
-				}
+		openPorts := []portResult{}
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			p, ok := parsePortLine(sc.Text())
+			if !ok {
+				continue
+			}
+			openPorts = append(openPorts, p)
+			b, _ := json.Marshal(p)
+			if out.send("port", string(b)) != nil {
+				cancel()
 			}
 		}
 
-		if err := cmd.Wait(); err != nil {
-			fmt.Fprintf(w, "event: error\ndata: scan failed\n\n")
-			w.Flush()
+		wg.Wait() // pipes must be drained before Wait
+		waitErr := cmd.Wait()
+
+		switch {
+		case out.err != nil:
+			log.Printf("scan aborted client=%s target=%s: client disconnected", client, t.Host)
+			return
+		case ctx.Err() == context.DeadlineExceeded:
+			_ = out.send("scan-error", "scan timed out")
+			return
+		case waitErr != nil:
+			log.Printf("nmap %s: %v", t.Host, waitErr)
+			_ = out.send("scan-error", "scan failed")
 			return
 		}
 
-		jsonData, _ := json.Marshal(openPorts)
-
-		fmt.Fprintf(w, "event: result\ndata: %s\n\n", string(jsonData))
-		fmt.Fprintf(w, "event: progress\ndata: 100\n\n")
-		fmt.Fprintf(w, "event: done\ndata: complete\n\n")
-		w.Flush()
+		b, _ := json.Marshal(openPorts)
+		_ = out.send("result", string(b))
+		_ = out.send("progress", "100")
+		_ = out.send("done", "complete")
+		log.Printf("scan done client=%s target=%s open=%d", client, t.Host, len(openPorts))
 	})
 
 	return nil
+}
+
+func parseProgress(line string) (string, bool) {
+	start := strings.Index(line, "About ")
+	end := strings.Index(line, "%")
+	if start == -1 || end <= start+6 {
+		return "", false
+	}
+	p := strings.TrimSpace(line[start+6 : end])
+	if _, err := strconv.ParseFloat(p, 64); err != nil {
+		return "", false
+	}
+	return p, true
+}
+
+// parsePortLine parses nmap normal output such as
+// "443/tcp open  ssl/http nginx 1.25".
+func parsePortLine(line string) (portResult, bool) {
+	fields := strings.Fields(line)
+	if len(fields) < 3 || fields[1] != "open" || !strings.HasSuffix(fields[0], "/tcp") {
+		return portResult{}, false
+	}
+	port := strings.TrimSuffix(fields[0], "/tcp")
+	if _, err := strconv.Atoi(port); err != nil {
+		return portResult{}, false
+	}
+	return portResult{
+		Port:    port,
+		Status:  "open",
+		Service: fields[2],
+		Version: strings.Join(fields[3:], " "),
+	}, true
 }

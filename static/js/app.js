@@ -1,5 +1,33 @@
 let activeEventSource = null;
 
+// Every value shown on the page comes from remote hosts (nmap banners,
+// certificate fields, WHOIS data): always escape before using innerHTML.
+function esc(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function errorHtml(message) {
+    return `<span class="data-value status-danger">${esc(message)}</span>`;
+}
+
+// fetch wrapper: parses JSON and turns API errors into exceptions.
+async function postJSON(url, payload) {
+    const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+    });
+    let data = {};
+    try { data = await res.json(); } catch (_) { /* non-JSON error page */ }
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+}
+
 function normalizeTarget(value) {
     if (!value) return "";
     return value
@@ -12,7 +40,8 @@ function normalizeTarget(value) {
 }
 
 function isValidTarget(target) {
-    const domainRegex = /^(?!-)[a-z0-9-]{1,63}(?<!-)(\.[a-z]{2,})+$/i;
+    const label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+    const domainRegex = new RegExp(`^(?:${label}\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$`, "i");
     const ipRegex = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
     return domainRegex.test(target) || ipRegex.test(target);
 }
@@ -88,6 +117,12 @@ function initRealProgress(target, elementId) {
         eventSource.close();
     };
 
+    eventSource.addEventListener("scan-error", (event) => {
+        clearInterval(fakeProgressInterval);
+        eventSource.close();
+        el.innerHTML = errorHtml(event.data || "Scan failed");
+    });
+
     eventSource.addEventListener("progress", (event) => {
         const realPercent = parseFloat(event.data);
         if (isNaN(realPercent)) return;
@@ -159,16 +194,17 @@ async function lookup() {
         const port = JSON.parse(event.data);
         if (!portsRendered) portsRendered = true;
 
+        if (!/^\d+$/.test(String(port.port))) return;
         const portId = `port-${port.port}`;
         if (!document.getElementById(portId)) {
             const portHtml = `
                 <div class="port-item" id="${portId}">
                     <div class="port-info">
-                        <span class="port-number">PORT ${port.port}</span>
-                        <span class="port-desc">${port.service || "Unknown service"}</span>
-                        ${port.version ? `<span class="port-version">${port.version}</span>` : ""}
+                        <span class="port-number">PORT ${esc(port.port)}</span>
+                        <span class="port-desc">${esc(port.service || "Unknown service")}</span>
+                        ${port.version ? `<span class="port-version">${esc(port.version)}</span>` : ""}
                     </div>
-                    <span class="badge-open">${port.status.toUpperCase()}</span>
+                    <span class="badge-open">${esc(String(port.status || "").toUpperCase())}</span>
                 </div>
             `;
             portsContainer.insertAdjacentHTML('beforeend', portHtml);
@@ -186,12 +222,7 @@ async function lookup() {
     // ======================================================
     // WHOIS - AJUSTADO PARA SEPARAR ORG E AS
     // ======================================================
-    fetch("/api/whois", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target })
-    })
-    .then(res => res.json())
+    postJSON("/api/whois", { target })
     .then(data => {
         const whoisBody = document.getElementById("whois-card-body");
         if (whoisBody) {
@@ -205,15 +236,15 @@ async function lookup() {
             whoisBody.innerHTML = `
                 <div class="data-row">
                     <span class="data-label">Organization</span>
-                    <span class="data-value">${data.owner || "Unknown"}</span>
+                    <span class="data-value">${esc(data.owner || "Unknown")}</span>
                 </div>
                 <div class="data-row">
                     <span class="data-label">AS Number</span>
-                    <span class="data-value">${asNumber}</span>
+                    <span class="data-value">${esc(asNumber)}</span>
                 </div>
                 <div class="data-row">
                     <span class="data-label">Country</span>
-                    <span class="data-value">${data.country || "Unknown"}</span>
+                    <span class="data-value">${esc(data.country || "Unknown")}</span>
                 </div>
             `;
         }
@@ -222,30 +253,30 @@ async function lookup() {
             locBody.innerHTML = `
                 <div class="data-row">
                     <span class="data-label">City</span>
-                    <span class="data-value">${data.city || "Unknown"}</span>
+                    <span class="data-value">${esc(data.city || "Unknown")}</span>
                 </div>
                 <div class="data-row">
                     <span class="data-label">Region</span>
-                    <span class="data-value">${data.region || "Unknown"}</span>
+                    <span class="data-value">${esc(data.region || "Unknown")}</span>
                 </div>
             `;
         }
+    })
+    .catch(err => {
+        ["whois-card-body", "loc-card-body"].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.innerHTML = errorHtml(err.message);
+        });
     });
 
-    // DNS e SSL continuam iguais
-    fetch("/api/dns", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target })
-    })
-    .then(res => res.json())
+    postJSON("/api/dns", { target })
     .then(data => {
         const dnsBody = document.getElementById("dns-card-body");
         if (dnsBody) {
             dnsBody.innerHTML = (data.ips || []).map(ip => `
                 <div class="data-row">
                     <span class="data-label">A Record</span>
-                    <span class="data-value">${ip}</span>
+                    <span class="data-value">${esc(ip)}</span>
                 </div>
             `).join("") || '<span class="data-value">None</span>';
         }
@@ -254,18 +285,19 @@ async function lookup() {
             mxBody.innerHTML = (data.mx || []).map(mx => `
                 <div class="data-row">
                     <span class="data-label">MX</span>
-                    <span class="data-value">${mx}</span>
+                    <span class="data-value">${esc(mx)}</span>
                 </div>
             `).join("") || '<span class="data-value">None</span>';
         }
+    })
+    .catch(err => {
+        ["dns-card-body", "mx-card-body"].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.innerHTML = errorHtml(err.message);
+        });
     });
 
-    fetch("/api/ssl", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target })
-    })
-    .then(res => res.json())
+    postJSON("/api/ssl", { target })
     .then(data => {
         const container = document.getElementById("ssl-card-body");
         if (!container) return;
@@ -276,13 +308,21 @@ async function lookup() {
         container.innerHTML = `
             <div class="data-row">
                 <span class="data-label">Issuer</span>
-                <span class="data-value">${data.issuer}</span>
+                <span class="data-value">${esc(data.issuer || "Unknown")}</span>
             </div>
             <div class="data-row">
                 <span class="data-label">Expiration</span>
-                <span class="data-value">${data.days_left} days</span>
+                <span class="data-value${data.days_left < 15 ? " status-danger" : ""}">${esc(data.days_left)} days</span>
+            </div>
+            <div class="data-row">
+                <span class="data-label">Trusted</span>
+                <span class="data-value${data.valid ? "" : " status-danger"}">${data.valid ? "Yes" : "No (self-signed, expired or name mismatch)"}</span>
             </div>
         `;
+    })
+    .catch(err => {
+        const el = document.getElementById("ssl-card-body");
+        if (el) el.innerHTML = errorHtml(err.message);
     });
 }
 

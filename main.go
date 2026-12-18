@@ -2,59 +2,86 @@ package main
 
 import (
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"intel-dashboard/internal/handlers"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/limiter"
+	"github.com/gofiber/fiber/v2/middleware/recover"
 )
 
 func main() {
-
 	app := fiber.New(fiber.Config{
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 5 * time.Minute,
-		IdleTimeout:  30 * time.Second,
+		ReadTimeout:           10 * time.Second,
+		WriteTimeout:          3 * time.Minute, // scans stream for up to 2 min
+		IdleTimeout:           30 * time.Second,
+		BodyLimit:             4 * 1024, // requests only carry {"target": "..."}
+		DisableStartupMessage: true,
+	})
+
+	app.Use(recover.New())
+	app.Use(func(c *fiber.Ctx) error {
+		c.Set("X-Content-Type-Options", "nosniff")
+		c.Set("X-Frame-Options", "DENY")
+		c.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		return c.Next()
 	})
 
 	// ======================================================
-	// STATIC FILES
+	// STATIC + PAGES
 	// ======================================================
 
-	app.Static("/static", "./static")
-
-	// ======================================================
-	// ROUTES
-	// ======================================================
-
+	app.Static("/static", "./static", fiber.Static{MaxAge: 3600})
 	app.Get("/", handlers.Index)
+	app.Get("/healthz", handlers.Health)
 
-	// ==========================================
-	// SSE REALTIME SCAN
-	// ==========================================
+	// ======================================================
+	// API (rate limited per visitor)
+	// ======================================================
 
-	app.Get(
-		"/api/scan-stream",
+	api := app.Group("/api")
+
+	api.Get("/scan-stream",
+		limiter.New(limiter.Config{
+			Max:          5,
+			Expiration:   time.Minute,
+			KeyGenerator: handlers.ClientIP,
+			LimitReached: func(c *fiber.Ctx) error {
+				return handlers.SSEError(c, "too many scans, wait a minute")
+			},
+		}),
 		handlers.StreamScan,
 	)
 
-	// ==========================================
-	// API
-	// ==========================================
-
-	app.Post("/api/dns", handlers.LookupDNS)
-
-	app.Post("/api/whois", handlers.LookupWhois)
-
-	app.Post("/api/ssl", handlers.LookupSSL)
+	lookups := limiter.New(limiter.Config{
+		Max:          30,
+		Expiration:   time.Minute,
+		KeyGenerator: handlers.ClientIP,
+		LimitReached: func(c *fiber.Ctx) error {
+			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"error": "too many requests"})
+		},
+	})
+	api.Post("/dns", lookups, handlers.LookupDNS)
+	api.Post("/whois", lookups, handlers.LookupWhois)
+	api.Post("/ssl", lookups, handlers.LookupSSL)
 
 	// ======================================================
-	// START SERVER
+	// START + GRACEFUL SHUTDOWN
 	// ======================================================
 
-	log.Println(
-		"security-dashboard listening on :8080",
-	)
+	go func() {
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+		<-stop
+		_ = app.ShutdownWithTimeout(10 * time.Second)
+	}()
 
-	log.Fatal(app.Listen(":8080"))
+	log.Println("security-dashboard listening on :8080")
+	if err := app.Listen(":8080"); err != nil {
+		log.Fatal(err)
+	}
 }
