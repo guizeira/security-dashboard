@@ -1,4 +1,6 @@
 let activeEventSource = null;
+let deepSource = null;
+let currentTarget = "";
 
 // Every value shown on the page comes from remote hosts (nmap banners,
 // certificate fields, WHOIS data): always escape before using innerHTML.
@@ -157,12 +159,14 @@ async function lookup() {
 
     if (!target) return;
 
+    closeDeep();
     if (activeEventSource) {
         if (activeEventSource.cleanup) activeEventSource.cleanup();
         else activeEventSource.close();
     }
 
     input.value = target;
+    currentTarget = target;
 
     if (!isValidTarget(target)) {
         resultsDiv.innerHTML = `
@@ -179,8 +183,9 @@ async function lookup() {
         ${createSkeletonCard("WHOIS Registry", "whois-card", "file-text")}
         ${createSkeletonCard("Location", "loc-card", "map-pin")}
         ${createSkeletonCard("Exposed Ports", "ports-card", "cpu")}
+        ${createSkeletonCard("HTTP Security", "http-card", "shield")}
         ${createSkeletonCard("DNS Records", "dns-card", "globe")}
-        ${createSkeletonCard("MX Records", "mx-card", "mail")}
+        ${createSkeletonCard("Email", "mx-card", "mail")}
         ${createSkeletonCard("SSL Certificate", "ssl-card", "shield-check")}
     `;
 
@@ -203,8 +208,14 @@ async function lookup() {
                         <span class="port-number">PORT ${esc(port.port)}</span>
                         <span class="port-desc">${esc(port.service || "Unknown service")}</span>
                         ${port.version ? `<span class="port-version">${esc(port.version)}</span>` : ""}
+                        ${port.note ? `<span class="port-note">${esc(port.note)}</span>` : ""}
                     </div>
-                    <span class="badge-open">${esc(String(port.status || "").toUpperCase())}</span>
+                    <div class="port-actions">
+                        <span class="badge-open">${esc(String(port.status || "").toUpperCase())}</span>
+                        <button type="button" class="btn-deep" data-port="${esc(port.port)}" disabled title="Available when the scan finishes">
+                            <i data-lucide="scan-search"></i> Deep analysis
+                        </button>
+                    </div>
                 </div>
             `;
             portsContainer.insertAdjacentHTML('beforeend', portHtml);
@@ -212,10 +223,31 @@ async function lookup() {
         }
     });
 
+    let edgeName = "";
+    activeEventSource.addEventListener("edge", (event) => { edgeName = event.data; });
+
+    activeEventSource.addEventListener("unconfirmed", (event) => {
+        const list = JSON.parse(event.data);
+        if (!list.length) return;
+        const why = edgeName
+            ? `${edgeName} accepts connections on these ports for every site, but nothing answered behind them.`
+            : "These ports accept the connection and close it without answering, usually a firewall or proxy.";
+        portsContainer.insertAdjacentHTML("beforeend", `
+            <details class="port-ignored">
+                <summary>${list.length} port${list.length > 1 ? "s" : ""} ignored: no live service</summary>
+                <p>${esc(why)}</p>
+                <p class="port-version">${esc(list.join(", "))}</p>
+            </details>
+        `);
+    });
+
+    // The server runs one scan per visitor at a time.
+    activeEventSource.addEventListener("done", () => setDeepButtons(true));
+
     activeEventSource.addEventListener("result", (event) => {
         const data = JSON.parse(event.data);
         if (!data.length && !portsRendered) {
-            portsContainer.insertAdjacentHTML('beforeend', `<span class="data-value">No exposed ports detected</span>`);
+            portsContainer.insertAdjacentHTML('beforeend', `<span class="data-value">No online services detected</span>`);
         }
     });
 
@@ -269,16 +301,19 @@ async function lookup() {
         });
     });
 
+    loadHTTP(target);
+
     postJSON("/api/dns", { target })
     .then(data => {
         const dnsBody = document.getElementById("dns-card-body");
         if (dnsBody) {
             dnsBody.innerHTML = (data.ips || []).map(ip => `
                 <div class="data-row">
-                    <span class="data-label">A Record</span>
+                    <span class="data-label">${ip.includes(":") ? "AAAA" : "A"} Record</span>
                     <span class="data-value">${esc(ip)}</span>
                 </div>
             `).join("") || '<span class="data-value">None</span>';
+            dnsBody.insertAdjacentHTML("beforeend", (data.ns || []).map(ns => row("NS", ns)).join(""));
         }
         const mxBody = document.getElementById("mx-card-body");
         if (mxBody) {
@@ -287,7 +322,13 @@ async function lookup() {
                     <span class="data-label">MX</span>
                     <span class="data-value">${esc(mx)}</span>
                 </div>
-            `).join("") || '<span class="data-value">None</span>';
+            `).join("") || row("MX", "None");
+            if (/[a-z]/.test(target)) {
+                const policy = /;\s*p=(\w+)/i.exec(data.dmarc || "");
+                mxBody.insertAdjacentHTML("beforeend",
+                    checkRow("SPF", Boolean(data.spf), data.spf ? "Present" : "Missing") +
+                    checkRow("DMARC", Boolean(data.dmarc), data.dmarc ? `Policy: ${policy ? policy[1] : "unknown"}` : "Missing"));
+            }
         }
     })
     .catch(err => {
@@ -315,6 +356,10 @@ async function lookup() {
                 <span class="data-value${data.days_left < 15 ? " status-danger" : ""}">${esc(data.days_left)} days</span>
             </div>
             <div class="data-row">
+                <span class="data-label">Protocol</span>
+                <span class="data-value">${esc(data.tls || "Unknown")}</span>
+            </div>
+            <div class="data-row">
                 <span class="data-label">Trusted</span>
                 <span class="data-value${data.valid ? "" : " status-danger"}">${data.valid ? "Yes" : "No (self-signed, expired or name mismatch)"}</span>
             </div>
@@ -325,6 +370,184 @@ async function lookup() {
         if (el) el.innerHTML = errorHtml(err.message);
     });
 }
+
+// ======================================================
+// SHARED ROWS
+// ======================================================
+
+function row(label, value) {
+    return `
+        <div class="data-row">
+            <span class="data-label">${esc(label)}</span>
+            <span class="data-value">${esc(value)}</span>
+        </div>
+    `;
+}
+
+function checkRow(label, ok, text) {
+    return `
+        <div class="data-row">
+            <span class="data-label">${esc(label)}</span>
+            <span class="pill ${ok ? "pill-ok" : "pill-bad"}">${esc(text)}</span>
+        </div>
+    `;
+}
+
+function headerRows(headers) {
+    return (headers || []).map(h => checkRow(h.name, h.present, h.present ? "Present" : "Missing")).join("");
+}
+
+// ======================================================
+// HTTP SECURITY
+// ======================================================
+
+function loadHTTP(target) {
+    postJSON("/api/http", { target })
+    .then(data => {
+        const el = document.getElementById("http-card-body");
+        if (!el) return;
+        if (!data.active) {
+            el.innerHTML = `<span class="data-value">No web server answered</span>`;
+            return;
+        }
+        el.innerHTML =
+            row("Status", data.status) +
+            (data.title ? row("Title", data.title) : "") +
+            (data.server ? row("Server", data.server) : "") +
+            (data.cdn ? row("Proxy", data.cdn) : "") +
+            checkRow("HTTPS", data.https, data.https ? "Yes" : "No") +
+            (data.https && data.http_open ? checkRow("HTTP to HTTPS", data.https_redirect, data.https_redirect ? "Redirects" : "No redirect") : "") +
+            headerRows(data.headers);
+    })
+    .catch(err => {
+        const el = document.getElementById("http-card-body");
+        if (el) el.innerHTML = errorHtml(err.message);
+    });
+}
+
+// ======================================================
+// DEEP ANALYSIS
+// ======================================================
+
+function setDeepButtons(enabled) {
+    document.querySelectorAll(".btn-deep").forEach(b => {
+        b.disabled = !enabled;
+        if (enabled) b.removeAttribute("title");
+    });
+}
+
+function closeDeep() {
+    if (deepSource) deepSource.close();
+    deepSource = null;
+}
+
+function deepAnalysis(port) {
+    closeDeep();
+    setDeepButtons(false);
+
+    document.getElementById("deep-card")?.remove();
+    document.getElementById("results").insertAdjacentHTML("beforeend",
+        createSkeletonCard(`Deep analysis: port ${esc(port)}`, "deep-card", "scan-search"));
+    const card = document.getElementById("deep-card");
+    card.classList.add("card-wide");
+    const body = document.getElementById("deep-card-body");
+    body.insertAdjacentHTML("afterbegin", `<p class="deep-step" role="status">Starting...</p>`);
+    if (typeof lucide !== "undefined") lucide.createIcons();
+    card.scrollIntoView({ behavior: "smooth", block: "start" });
+
+    const source = new EventSource(`/api/deep-scan?target=${encodeURIComponent(currentTarget)}&port=${encodeURIComponent(port)}`);
+    deepSource = source;
+    let finished = false;
+    const finish = (html) => {
+        if (finished) return;
+        finished = true;
+        source.close();
+        if (deepSource === source) deepSource = null;
+        body.innerHTML = html;
+        setDeepButtons(true);
+    };
+
+    source.addEventListener("step", (e) => {
+        const el = body.querySelector(".deep-step");
+        if (el) el.textContent = e.data;
+    });
+    source.addEventListener("report", (e) => finish(renderDeep(JSON.parse(e.data))));
+    source.addEventListener("scan-error", (e) => finish(errorHtml(e.data || "Analysis failed")));
+    source.onerror = () => finish(errorHtml("Connection lost, try again"));
+}
+
+function renderDeep(r) {
+    const overview = [
+        row("Service", r.service || "Unknown"),
+        r.banner ? row("Version", r.banner) : "",
+        r.status ? row("HTTP status", r.status) : "",
+        r.title ? row("Title", r.title) : ""
+    ].join("");
+
+    const tls = (r.tls || []).map(v => {
+        // Modern versions should be on, legacy ones off.
+        const ok = v.legacy ? !v.enabled : v.enabled;
+        const optional = v.name === "TLS 1.2" && !v.enabled;
+        return checkRow(v.name, ok || optional, v.enabled ? (v.legacy ? "Enabled (insecure)" : "Enabled") : "Disabled");
+    }).join("");
+
+    const sections = [`<section><h4>Service</h4>${overview}</section>`];
+    if (tls) sections.push(`<section><h4>TLS versions</h4>${tls}</section>`);
+    if (r.headers) sections.push(`<section><h4>Security headers</h4>${headerRows(r.headers)}</section>`);
+
+    return `
+        ${r.risk ? `<p class="deep-alert">${esc(r.risk)}</p>` : ""}
+        ${r.edge ? `<p class="deep-note">This port is behind Cloudflare: TLS results describe the edge, and the origin software is only visible if the site discloses it.</p>` : ""}
+        <div class="deep-grid">${sections.join("")}</div>
+        <h4>Known vulnerabilities</h4>
+        ${r.products.length
+            ? r.products.map(renderProduct).join("")
+            : `<p class="deep-note">The service does not disclose an exact version, so CVEs cannot be checked. This does not mean it has none.</p>`}
+    `;
+}
+
+function renderProduct(p) {
+    const name = `${p.name.replace(/\\/g, "").replace(/_/g, " ")} ${p.version}`;
+    if (p.error) return `<div class="deep-product"><h5>${esc(name)}</h5>${errorHtml(p.error)}</div>`;
+    if (!p.total) {
+        return `<div class="deep-product"><h5>${esc(name)}</h5><p class="deep-note">No CVE in NVD lists this version.</p></div>`;
+    }
+    const counts = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"]
+        .filter(s => p.counts[s])
+        .map(s => `<span class="pill sev-${s.toLowerCase()}">${p.counts[s]} ${s.toLowerCase()}</span>`).join("");
+    return `
+        <div class="deep-product">
+            <h5>${esc(name)}</h5>
+            <div class="deep-counts">${counts}</div>
+            <p class="deep-note">Potential matches by version, not confirmed by exploitation.${p.distro
+                ? " This looks like a Linux distribution package: fixes are often backported without changing the version, so check the distro advisory." : ""}</p>
+            <ul class="cve-list">${p.cves.map(renderCVE).join("")}</ul>
+            ${p.total > p.cves.length ? `<p class="deep-note">Showing the ${p.cves.length} most relevant of ${p.total}.</p>` : ""}
+        </div>
+    `;
+}
+
+function renderCVE(c) {
+    const sev = /^[A-Z]+$/.test(c.severity) ? c.severity.toLowerCase() : "unknown";
+    return `
+        <li class="cve-item">
+            <div class="cve-head">
+                <a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(c.id)}" target="_blank" rel="noopener noreferrer">${esc(c.id)}</a>
+                <span class="pill sev-${sev}">${c.score ? `${esc(c.score.toFixed(1))} ` : ""}${esc(sev)}</span>
+                ${c.kev ? `<span class="pill sev-critical" title="CISA Known Exploited Vulnerabilities">Exploited in the wild</span>` : ""}
+                ${c.epss ? `<span class="pill" title="Probability of exploitation in the next 30 days">EPSS ${c.epss > 0.999 ? "&gt;99.9" : esc((c.epss * 100).toFixed(1))}%</span>` : ""}
+                ${c.conditional ? `<span class="pill" title="Only affects some platforms or configurations">Conditional</span>` : ""}
+                <span class="cve-date">${esc(c.published)}</span>
+            </div>
+            <p>${esc(c.summary)}</p>
+        </li>
+    `;
+}
+
+document.getElementById("results").addEventListener("click", (e) => {
+    const btn = e.target.closest(".btn-deep");
+    if (btn && !btn.disabled) deepAnalysis(btn.dataset.port);
+});
 
 // No inline scripts or handlers in the HTML: the CSP blocks them.
 if (typeof lucide !== "undefined") lucide.createIcons();

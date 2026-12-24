@@ -355,6 +355,7 @@ body::after {
 
 .search-icon {
     position: absolute;
+    z-index: 1; /* the input's backdrop-filter creates a layer above it */
     left: 22px;
     top: 50%;
     transform: translateY(-50%);
@@ -731,7 +732,7 @@ body::after {
     font-size: 13px;
     font-family: 'JetBrains Mono', monospace;
     text-align: right;
-    word-break: break-all;
+    overflow-wrap: anywhere;
 }
 
 .port-info {
@@ -742,6 +743,7 @@ body::after {
 }
 
 .port-number {
+    text-align: left;
     font-size: 13px;
     font-weight: 700;
     letter-spacing: 0.06em;
@@ -777,6 +779,200 @@ body::after {
     color: var(--danger);
     border: 1px solid rgba(248, 113, 113, 0.2);
     font-weight: 600;
+}
+
+/* Ports: actions and ignored list */
+
+.port-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.btn-deep {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 6px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(167, 139, 250, 0.35);
+    background: rgba(139, 92, 246, 0.14);
+    color: #ddd6fe;
+    font: 600 12px 'Inter', system-ui, sans-serif;
+    cursor: pointer;
+    transition: var(--transition);
+}
+
+.btn-deep svg {
+    width: 14px;
+    height: 14px;
+}
+
+.btn-deep:hover:not(:disabled) {
+    background: rgba(139, 92, 246, 0.3);
+    border-color: var(--purple-light);
+}
+
+.btn-deep:focus-visible {
+    outline: 2px solid var(--purple-light);
+    outline-offset: 2px;
+}
+
+.btn-deep:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.port-note {
+    color: #fbbf24;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.port-ignored {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.port-ignored summary {
+    cursor: pointer;
+}
+
+.port-ignored p {
+    margin-top: 8px;
+}
+
+/* Pills */
+
+.pill {
+    flex-shrink: 0;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.pill-ok {
+    background: var(--green-bg);
+    color: var(--green);
+}
+
+.pill-bad,
+.sev-high {
+    background: var(--danger-bg);
+    color: var(--danger);
+}
+
+.sev-critical {
+    background: #b91c1c;
+    color: #fff;
+}
+
+.sev-medium {
+    background: rgba(251, 191, 36, 0.14);
+    color: #fbbf24;
+}
+
+.sev-low {
+    background: rgba(96, 165, 250, 0.14);
+    color: #93c5fd;
+}
+
+/* Deep analysis */
+
+.card-wide {
+    grid-column: 1 / -1;
+    scroll-margin-top: 20px;
+}
+
+.card-wide h4 {
+    margin: 20px 0 8px;
+    font-size: 14px;
+}
+
+.deep-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+    gap: 0 48px;
+}
+
+.deep-step,
+.deep-note {
+    margin: 8px 0 14px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.deep-alert {
+    padding: 12px 16px;
+    border-radius: var(--radius-sm);
+    border: 1px solid rgba(251, 191, 36, 0.25);
+    background: rgba(251, 191, 36, 0.1);
+    color: #fcd34d;
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.deep-product + .deep-product {
+    margin-top: 28px;
+}
+
+.deep-product h5 {
+    font: 600 14px 'JetBrains Mono', monospace;
+    color: var(--purple-light);
+}
+
+.deep-counts,
+.cve-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.deep-counts {
+    margin-top: 10px;
+}
+
+.cve-list {
+    list-style: none;
+}
+
+.cve-item {
+    padding: 14px 0;
+    border-top: 1px solid var(--border);
+}
+
+.cve-item a {
+    color: var(--text-primary);
+    font: 600 13px 'JetBrains Mono', monospace;
+}
+
+.cve-item p {
+    margin-top: 8px;
+    max-width: 90ch;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+
+.cve-date {
+    margin-left: auto;
+    color: var(--text-muted);
+    font-size: 12px;
 }
 
 /* Progress */

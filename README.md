@@ -219,10 +219,16 @@ go run .
 | Method | Endpoint | Description |
 |:---:|:---|:---|
 | `GET` | `/` | 🖥️ Web interface |
-| `POST` | `/api/dns` | 🌐 A records, MX, NS |
+| `POST` | `/api/dns` | 🌐 A/AAAA records, MX, NS, SPF, DMARC |
 | `POST` | `/api/whois` | 🗺️ Organization, ASN, location |
 | `POST` | `/api/ssl` | 🔒 TLS certificate status |
+| `POST` | `/api/http` | 🧾 HTTP status, HTTPS redirect, security headers |
 | `GET` | `/api/scan-stream?target=` | 🔌 Nmap SSE stream |
+| `GET` | `/api/deep-scan?target=&port=` | 🔬 Version, TLS, headers and CVEs of one port (SSE) |
+
+**Cloudflare targets:** the edge accepts TCP on 13 ports for every site, so those are only reported when an HTTP request reaches a live service.
+
+**CVEs** are matched by disclosed version against [NVD](https://nvd.nist.gov/), with [EPSS](https://www.first.org/epss/) scores and CISA KEV flags. No exploit or brute-force script is run, so matches are potential, not confirmed. Set `NVD_API_KEY` (optional) to raise the NVD rate limit.
 
 <details>
 <summary><b>📋 Example — DNS lookup</b></summary>
@@ -246,7 +252,7 @@ curl -s -X POST http://localhost:8080/api/dns \
 curl -N "http://localhost:8080/api/scan-stream?target=example.com"
 ```
 
-**SSE events:** `progress` · `port` · `result` · `done` · `error`
+**SSE events:** `progress` · `edge` · `port` · `unconfirmed` · `result` · `done` · `scan-error`
 
 </details>
 
@@ -258,7 +264,7 @@ curl -N "http://localhost:8080/api/scan-stream?target=example.com"
 data_security/
 │
 ├── 📄 main.go                 # Fiber server & routes
-├── 📂 internal/handlers/      # DNS · WHOIS · SSL · SSE/Nmap
+├── 📂 internal/handlers/      # DNS · WHOIS · SSL · HTTP · SSE/Nmap · CVE
 ├── 📂 templates/
 │   └── index.html             # Main UI
 ├── 📂 static/

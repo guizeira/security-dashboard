@@ -74,6 +74,18 @@ func main() {
 		handlers.StreamScan,
 	)
 
+	api.Get("/deep-scan",
+		limiter.New(limiter.Config{
+			Max:          10,
+			Expiration:   time.Minute,
+			KeyGenerator: handlers.ClientIP,
+			LimitReached: func(c *fiber.Ctx) error {
+				return handlers.SSEError(c, "too many analyses, wait a minute")
+			},
+		}),
+		handlers.StreamDeep,
+	)
+
 	lookups := limiter.New(limiter.Config{
 		Max:          30,
 		Expiration:   time.Minute,
@@ -85,6 +97,7 @@ func main() {
 	api.Post("/dns", lookups, handlers.LookupDNS)
 	api.Post("/whois", lookups, handlers.LookupWhois)
 	api.Post("/ssl", lookups, handlers.LookupSSL)
+	api.Post("/http", lookups, handlers.LookupHTTP)
 
 	// ======================================================
 	// START + GRACEFUL SHUTDOWN

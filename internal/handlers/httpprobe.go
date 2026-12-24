@@ -1,0 +1,153 @@
+package handlers
+
+import (
+	"context"
+	"crypto/tls"
+	"html"
+	"io"
+	"net"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+)
+
+const maxProbeBody = 256 << 10
+
+type httpResult struct {
+	Status int
+	Header http.Header
+	Body   string
+}
+
+// fetchHTTP sends one GET to an already-validated address, never following
+// redirects: a redirect could point at an internal host.
+func fetchHTTP(ctx context.Context, t *Target, scheme string, port int) (*httpResult, error) {
+	addr := net.JoinHostPort(t.PrimaryAddr().String(), strconv.Itoa(port))
+	serverName := t.Host
+	if t.IsIP() {
+		serverName = ""
+	}
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 6 * time.Second}).DialContext(ctx, "tcp", addr)
+		},
+		// Certificates are judged by the SSL card; here we want the response.
+		TLSClientConfig:        &tls.Config{ServerName: serverName, InsecureSkipVerify: true, MinVersion: tls.VersionTLS10},
+		TLSHandshakeTimeout:    8 * time.Second,
+		DisableKeepAlives:      true,
+		MaxResponseHeaderBytes: 64 << 10,
+	}
+	client := &http.Client{
+		Transport:     tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	host := t.Host
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if !(scheme == "http" && port == 80) && !(scheme == "https" && port == 443) {
+		host += ":" + strconv.Itoa(port)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+host+"/", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; security-dashboard)")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody))
+	return &httpResult{Status: resp.StatusCode, Header: resp.Header, Body: string(body)}, nil
+}
+
+// ======================================================
+// SECURITY HEADERS
+// ======================================================
+
+type headerCheck struct {
+	Name    string `json:"name"`
+	Present bool   `json:"present"`
+}
+
+func checkHeaders(h http.Header, https bool) []headerCheck {
+	csp := h.Get("Content-Security-Policy")
+	checks := []headerCheck{
+		{"Content-Security-Policy", csp != ""},
+		{"X-Content-Type-Options", strings.EqualFold(h.Get("X-Content-Type-Options"), "nosniff")},
+		{"Clickjacking protection", h.Get("X-Frame-Options") != "" || strings.Contains(csp, "frame-ancestors")},
+		{"Referrer-Policy", h.Get("Referrer-Policy") != ""},
+		{"Permissions-Policy", h.Get("Permissions-Policy") != ""},
+	}
+	if https { // browsers ignore HSTS received over plain HTTP
+		checks = append([]headerCheck{{"Strict-Transport-Security", h.Get("Strict-Transport-Security") != ""}}, checks...)
+	}
+	return checks
+}
+
+var titleRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+
+func pageTitle(body string) string {
+	m := titleRe.FindStringSubmatch(body)
+	if m == nil {
+		return ""
+	}
+	r := []rune(strings.Join(strings.Fields(html.UnescapeString(m[1])), " "))
+	if len(r) > 120 {
+		r = append(r[:120], '…')
+	}
+	return string(r)
+}
+
+// LookupHTTP reports how the site answers on the standard web ports.
+func LookupHTTP(c *fiber.Ctx) error {
+	t, err := parseTarget(c)
+	if t == nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(c.UserContext(), 12*time.Second)
+	defer cancel()
+
+	plainCh := make(chan *httpResult, 1)
+	go func() {
+		r, _ := fetchHTTP(ctx, t, "http", 80)
+		plainCh <- r
+	}()
+	page, _ := fetchHTTP(ctx, t, "https", 443)
+	plain := <-plainCh
+
+	redirects := false
+	if plain != nil {
+		redirects = plain.Status >= 300 && plain.Status < 400 &&
+			strings.HasPrefix(strings.ToLower(plain.Header.Get("Location")), "https://")
+	}
+	https := page != nil
+	if page == nil {
+		page = plain
+	}
+	if page == nil {
+		return c.JSON(fiber.Map{"active": false})
+	}
+
+	cdn := ""
+	if isCloudflare(t.PrimaryAddr()) {
+		cdn = "Cloudflare"
+	}
+	return c.JSON(fiber.Map{
+		"active":         true,
+		"https":          https,
+		"http_open":      plain != nil,
+		"https_redirect": redirects,
+		"status":         page.Status,
+		"title":          pageTitle(page.Body),
+		"server":         page.Header.Get("Server"),
+		"cdn":            cdn,
+		"headers":        checkHeaders(page.Header, https),
+	})
+}

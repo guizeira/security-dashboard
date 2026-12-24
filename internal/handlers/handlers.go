@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,6 +93,7 @@ func LookupDNS(c *fiber.Ctx) error {
 	defer cancel()
 
 	ipList, mxList, nsList := []string{}, []string{}, []string{}
+	spf, dmarc := "", ""
 
 	if addr, err := netip.ParseAddr(host); err == nil {
 		ipList = append(ipList, addr.String())
@@ -99,7 +101,7 @@ func LookupDNS(c *fiber.Ctx) error {
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(5)
 	go func() {
 		defer wg.Done()
 		if ips, err := resolver.LookupNetIP(ctx, "ip", host); err == nil {
@@ -124,9 +126,30 @@ func LookupDNS(c *fiber.Ctx) error {
 			}
 		}
 	}()
+	go func() {
+		defer wg.Done()
+		spf = findTXT(ctx, host, "v=spf1")
+	}()
+	go func() {
+		defer wg.Done()
+		dmarc = findTXT(ctx, "_dmarc."+host, "v=dmarc1")
+	}()
 	wg.Wait()
 
-	return c.JSON(fiber.Map{"ips": ipList, "mx": mxList, "ns": nsList})
+	return c.JSON(fiber.Map{"ips": ipList, "mx": mxList, "ns": nsList, "spf": spf, "dmarc": dmarc})
+}
+
+func findTXT(ctx context.Context, name, prefix string) string {
+	records, err := resolver.LookupTXT(ctx, name)
+	if err != nil {
+		return ""
+	}
+	for _, r := range records {
+		if strings.HasPrefix(strings.ToLower(r), prefix) {
+			return r
+		}
+	}
+	return ""
 }
 
 // ======================================================
@@ -252,11 +275,23 @@ func LookupSSL(c *fiber.Ctx) error {
 
 const nmapPorts = "21,22,25,53,80,110,111,123,135,139,143,161,389,443,445,465,587,631,993,995,1025,1433,1521,1723,1883,2049,2082,2083,2086,2087,2095,2096,2181,2375,2376,3000,3001,3306,3389,4443,5432,5601,5672,5900,5985,5986,6379,6443,6667,7001,7070,7443,7777,8000,8008,8080,8081,8088,8443,8888,9000,9090,9091,9200,9300,9443,10000,11211,15672,27017"
 
+func nonCloudflarePorts() string {
+	keep := []string{}
+	for _, p := range strings.Split(nmapPorts, ",") {
+		n, _ := strconv.Atoi(p)
+		if _, proxied := cloudflarePorts[n]; !proxied {
+			keep = append(keep, p)
+		}
+	}
+	return strings.Join(keep, ",")
+}
+
 type portResult struct {
 	Port    string `json:"port"`
 	Status  string `json:"status"`
 	Service string `json:"service"`
 	Version string `json:"version"`
+	Note    string `json:"note,omitempty"`
 }
 
 // sseWriter serialises events from several goroutines and remembers the
@@ -319,6 +354,40 @@ func StreamScan(c *fiber.Ctx) error {
 		defer cancel()
 
 		out := &sseWriter{w: w}
+		openPorts := []portResult{}
+		var portsMu sync.Mutex
+		report := func(p portResult) {
+			portsMu.Lock()
+			openPorts = append(openPorts, p)
+			portsMu.Unlock()
+			b, _ := json.Marshal(p)
+			if out.send("port", string(b)) != nil {
+				cancel()
+			}
+		}
+
+		// Behind Cloudflare a completed handshake proves nothing on the
+		// proxied ports, so those are verified over HTTP instead of by nmap.
+		ports, unconfirmed := nmapPorts, []string{}
+		var edge sync.WaitGroup
+		defer edge.Wait() // out must not be used after this function returns
+		if isCloudflare(t.PrimaryAddr()) {
+			_ = out.send("edge", "Cloudflare")
+			ports = nonCloudflarePorts()
+			for port := range cloudflarePorts {
+				edge.Add(1)
+				go func() {
+					defer edge.Done()
+					if p, ok := verifyEdgePort(ctx, t, port); ok {
+						report(p)
+						return
+					}
+					portsMu.Lock()
+					unconfirmed = append(unconfirmed, strconv.Itoa(port))
+					portsMu.Unlock()
+				}()
+			}
+		}
 
 		// Scan the validated IP, never the hostname, so a DNS change cannot
 		// redirect nmap to an internal address after validation.
@@ -328,7 +397,7 @@ func StreamScan(c *fiber.Ctx) error {
 			"--min-rate", "1000", "--max-retries", "1",
 			"--host-timeout", "110s",
 			"--open", "-oN", "-",
-			"-p", nmapPorts,
+			"-p", ports,
 		}
 		if t.PrimaryAddr().Is6() {
 			args = append(args, "-6")
@@ -367,22 +436,26 @@ func StreamScan(c *fiber.Ctx) error {
 			}
 		}()
 
-		openPorts := []portResult{}
 		sc := bufio.NewScanner(stdout)
 		for sc.Scan() {
 			p, ok := parsePortLine(sc.Text())
 			if !ok {
 				continue
 			}
-			openPorts = append(openPorts, p)
-			b, _ := json.Marshal(p)
-			if out.send("port", string(b)) != nil {
-				cancel()
+			// The handshake completed but the peer hung up without a word:
+			// usually a firewall or proxy, not a service.
+			if p.Service == "tcpwrapped" {
+				portsMu.Lock()
+				unconfirmed = append(unconfirmed, p.Port)
+				portsMu.Unlock()
+				continue
 			}
+			report(p)
 		}
 
 		wg.Wait() // pipes must be drained before Wait
 		waitErr := cmd.Wait()
+		edge.Wait()
 
 		switch {
 		case out.err != nil:
@@ -397,6 +470,13 @@ func StreamScan(c *fiber.Ctx) error {
 			return
 		}
 
+		sort.Slice(unconfirmed, func(i, j int) bool {
+			a, _ := strconv.Atoi(unconfirmed[i])
+			b, _ := strconv.Atoi(unconfirmed[j])
+			return a < b
+		})
+		u, _ := json.Marshal(unconfirmed)
+		_ = out.send("unconfirmed", string(u))
 		b, _ := json.Marshal(openPorts)
 		_ = out.send("result", string(b))
 		_ = out.send("progress", "100")
