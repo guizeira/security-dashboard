@@ -925,6 +925,75 @@ body::after {
     line-height: 1.6;
 }
 
+.deep-ok {
+    color: var(--green);
+    font-size: 14px;
+}
+
+.findings-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+}
+
+.findings-head h4 {
+    margin: 0;
+    font-size: 16px;
+}
+
+.findings-head .deep-counts {
+    margin-top: 0;
+}
+
+.findings-head .btn-deep {
+    margin-left: auto;
+}
+
+.findings {
+    list-style: none;
+    margin: 12px 0 8px;
+}
+
+.finding {
+    display: grid;
+    grid-template-columns: 76px 1fr;
+    gap: 16px;
+    align-items: start;
+    padding: 14px 0;
+    border-top: 1px solid var(--border);
+}
+
+.finding > .pill {
+    text-align: center;
+}
+
+.finding strong {
+    margin-right: 6px;
+    font-size: 14px;
+}
+
+.finding p {
+    margin-top: 4px;
+    max-width: 90ch;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+
+.finding .finding-fix {
+    color: var(--text-primary);
+}
+
+.cve-more summary {
+    padding: 12px 0;
+    color: var(--purple-light);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
 .deep-product + .deep-product {
     margin-top: 28px;
 }

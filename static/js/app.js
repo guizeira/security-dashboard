@@ -476,11 +476,16 @@ function deepAnalysis(port) {
     source.onerror = () => finish(errorHtml("Connection lost, try again"));
 }
 
+const SEVERITIES = ["critical", "high", "medium", "low"];
+let deepReport = null;
+
 function renderDeep(r) {
+    deepReport = r;
     const overview = [
         row("Service", r.service || "Unknown"),
         r.banner ? row("Version", r.banner) : "",
         r.status ? row("HTTP status", r.status) : "",
+        r.redirect ? row("Redirects to", r.redirect) : "",
         r.title ? row("Title", r.title) : ""
     ].join("");
 
@@ -492,39 +497,115 @@ function renderDeep(r) {
     }).join("");
 
     const sections = [`<section><h4>Service</h4>${overview}</section>`];
+    if (r.cert) {
+        const names = r.cert.names || [];
+        sections.push(`<section><h4>Certificate</h4>${
+            checkRow("Trusted", r.cert.trusted, r.cert.trusted ? "Yes" : "No") +
+            row("Issuer", r.cert.issuer) +
+            row("Expires", `${r.cert.not_after} (${r.cert.days_left} days)`) +
+            row("Key", r.cert.key) +
+            (names.length ? row("Covers", names.join(", ")) : "")
+        }</section>`);
+    }
     if (tls) sections.push(`<section><h4>TLS versions</h4>${tls}</section>`);
     if (r.headers) sections.push(`<section><h4>Security headers</h4>${headerRows(r.headers)}</section>`);
 
     return `
-        ${r.risk ? `<p class="deep-alert">${esc(r.risk)}</p>` : ""}
-        ${r.edge ? `<p class="deep-note">This port is behind Cloudflare: TLS results describe the edge, and the origin software is only visible if the site discloses it.</p>` : ""}
+        ${renderFindings(r.findings)}
+        ${r.edge ? `<p class="deep-note">This port is behind Cloudflare: TLS results describe the edge, and the server software is only visible if the site discloses it.</p>` : ""}
         <div class="deep-grid">${sections.join("")}</div>
-        <h4>Known vulnerabilities</h4>
+        <h4>Software and known vulnerabilities</h4>
         ${r.products.length
             ? r.products.map(renderProduct).join("")
-            : `<p class="deep-note">The service does not disclose an exact version, so CVEs cannot be checked. This does not mean it has none.</p>`}
+            : `<p class="deep-note">No exact software version is disclosed, so CVEs cannot be checked. This does not mean there are none.</p>`}
     `;
 }
 
-function renderProduct(p) {
-    const name = `${p.name.replace(/\\/g, "").replace(/_/g, " ")} ${p.version}`;
-    if (p.error) return `<div class="deep-product"><h5>${esc(name)}</h5>${errorHtml(p.error)}</div>`;
-    if (!p.total) {
-        return `<div class="deep-product"><h5>${esc(name)}</h5><p class="deep-note">No CVE in NVD lists this version.</p></div>`;
+function renderFindings(findings) {
+    if (!findings.length) {
+        return `<p class="deep-ok">Nothing to fix was found in these checks.</p>`;
     }
+    const counts = SEVERITIES
+        .map(s => [s, findings.filter(f => f.severity === s).length])
+        .filter(([, n]) => n)
+        .map(([s, n]) => `<span class="pill sev-${s}">${n} ${s}</span>`).join("");
+    return `
+        <div class="findings-head">
+            <h4>What to fix</h4>
+            <div class="deep-counts">${counts}</div>
+            <button type="button" class="btn-deep" id="copy-report">Copy report</button>
+        </div>
+        <ul class="findings">${findings.map(f => `
+            <li class="finding">
+                <span class="pill sev-${SEVERITIES.includes(f.severity) ? f.severity : "low"}">${esc(f.severity)}</span>
+                <div>
+                    <strong>${esc(f.title)}</strong>
+                    ${f.confirmed ? "" : `<span class="pill" title="Inferred from the disclosed version, not tested">By version</span>`}
+                    <p>${esc(f.detail)}</p>
+                    <p class="finding-fix">${esc(f.fix)}</p>
+                </div>
+            </li>`).join("")}
+        </ul>
+    `;
+}
+
+function productName(p) {
+    return `${p.name.replace(/\\/g, "").replace(/_/g, " ")} ${p.version}`;
+}
+
+function renderProduct(p) {
+    const life = p.life
+        ? `<span class="pill ${p.life.eol ? "sev-high" : "pill-ok"}">${p.life.eol ? "End of life" : "Supported"}</span>` +
+          (p.life.latest && p.life.latest !== p.version ? `<span class="pill">Latest in branch: ${esc(p.life.latest)}</span>` : "")
+        : "";
     const counts = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"]
         .filter(s => p.counts[s])
         .map(s => `<span class="pill sev-${s.toLowerCase()}">${p.counts[s]} ${s.toLowerCase()}</span>`).join("");
+    const head = `
+        <h5>${esc(productName(p))}${p.client ? ` <span class="pill">Browser library</span>` : ""}</h5>
+        <div class="deep-counts">${life}${counts}</div>
+    `;
+    if (p.error) return `<div class="deep-product">${head}${errorHtml(p.error)}</div>`;
+    if (!p.total) {
+        return `<div class="deep-product">${head}<p class="deep-note">No CVE in NVD lists this version.</p></div>`;
+    }
+    const top = p.cves.slice(0, 5), rest = p.cves.slice(5);
     return `
         <div class="deep-product">
-            <h5>${esc(name)}</h5>
-            <div class="deep-counts">${counts}</div>
+            ${head}
             <p class="deep-note">Potential matches by version, not confirmed by exploitation.${p.distro
-                ? " This looks like a Linux distribution package: fixes are often backported without changing the version, so check the distro advisory." : ""}</p>
-            <ul class="cve-list">${p.cves.map(renderCVE).join("")}</ul>
-            ${p.total > p.cves.length ? `<p class="deep-note">Showing the ${p.cves.length} most relevant of ${p.total}.</p>` : ""}
+                ? " This is probably a Linux distribution package: fixes are often backported without changing the version, so check the distro advisory." : ""}</p>
+            <ul class="cve-list">${top.map(renderCVE).join("")}</ul>
+            ${rest.length ? `
+                <details class="cve-more">
+                    <summary>Show ${rest.length} more</summary>
+                    <ul class="cve-list">${rest.map(renderCVE).join("")}</ul>
+                    ${p.total > p.cves.length ? `<p class="deep-note">Showing ${p.cves.length} of ${p.total}.</p>` : ""}
+                </details>` : ""}
         </div>
     `;
+}
+
+function reportText(r) {
+    const lines = [`# ${currentTarget} port ${r.port}`, "", `Service: ${r.service} ${r.banner}`.trim(), ""];
+    r.findings.forEach(f => lines.push(
+        `- [${f.severity.toUpperCase()}] ${f.title}${f.confirmed ? "" : " (by version, not tested)"}`, `  ${f.detail}`, `  Fix: ${f.fix}`));
+    r.products.filter(p => p.total).forEach(p => {
+        lines.push("", `## ${productName(p)}: ${p.total} CVEs`);
+        p.cves.forEach(c => lines.push(
+            `- ${c.id} ${c.score || ""} ${c.severity}${c.kev ? " (exploited in the wild)" : ""}${c.fixed_in ? `, fixed in ${c.fixed_in}` : ""}`));
+    });
+    return lines.join("\n");
+}
+
+async function copyReport(btn) {
+    try {
+        await navigator.clipboard.writeText(reportText(deepReport));
+        btn.textContent = "Copied";
+    } catch (_) {
+        btn.textContent = "Copy failed";
+    }
+    setTimeout(() => { btn.textContent = "Copy report"; }, 2000);
 }
 
 function renderCVE(c) {
@@ -536,6 +617,7 @@ function renderCVE(c) {
                 <span class="pill sev-${sev}">${c.score ? `${esc(c.score.toFixed(1))} ` : ""}${esc(sev)}</span>
                 ${c.kev ? `<span class="pill sev-critical" title="CISA Known Exploited Vulnerabilities">Exploited in the wild</span>` : ""}
                 ${c.epss ? `<span class="pill" title="Probability of exploitation in the next 30 days">EPSS ${c.epss > 0.999 ? "&gt;99.9" : esc((c.epss * 100).toFixed(1))}%</span>` : ""}
+                ${c.fixed_in ? `<span class="pill pill-ok">Fixed in ${esc(c.fixed_in)}</span>` : ""}
                 ${c.conditional ? `<span class="pill" title="Only affects some platforms or configurations">Conditional</span>` : ""}
                 <span class="cve-date">${esc(c.published)}</span>
             </div>
@@ -546,7 +628,9 @@ function renderCVE(c) {
 
 document.getElementById("results").addEventListener("click", (e) => {
     const btn = e.target.closest(".btn-deep");
-    if (btn && !btn.disabled) deepAnalysis(btn.dataset.port);
+    if (!btn || btn.disabled) return;
+    if (btn.id === "copy-report") copyReport(btn);
+    else deepAnalysis(btn.dataset.port);
 });
 
 // No inline scripts or handlers in the HTML: the CSP blocks them.

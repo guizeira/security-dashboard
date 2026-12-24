@@ -21,6 +21,7 @@ type Product struct {
 	Vendor  string `json:"-"`
 	Name    string `json:"name"`
 	Version string `json:"version"`
+	Client  bool   `json:"client"` // runs in the browser, not on the server
 }
 
 type CVE struct {
@@ -32,6 +33,7 @@ type CVE struct {
 	KEV         bool    `json:"kev"`         // in CISA's Known Exploited Vulnerabilities
 	EPSS        float64 `json:"epss"`        // probability of exploitation in 30 days
 	Conditional bool    `json:"conditional"` // also depends on platform or configuration
+	FixedIn     string  `json:"fixed_in"`
 }
 
 // ======================================================
@@ -203,9 +205,9 @@ func (m cpeMatch) matches(p Product) bool {
 	return bounded
 }
 
-// affects returns whether the CVE covers the product version, and whether
-// it additionally requires another component.
-func (c nvdCVE) affects(p Product) (hit, conditional bool) {
+// affects returns whether the CVE covers the product version, whether it
+// additionally requires another component, and the first fixed version.
+func (c nvdCVE) affects(p Product) (hit, conditional bool, fixed string) {
 	conditional = true
 	for _, cfg := range c.Configurations {
 		for _, n := range cfg.Nodes {
@@ -215,6 +217,9 @@ func (c nvdCVE) affects(p Product) (hit, conditional bool) {
 			for _, m := range n.CPEMatch {
 				if m.matches(p) {
 					hit = true
+					if fixed == "" {
+						fixed = m.EndExclude
+					}
 					if !(cfg.Operator == "AND" && len(cfg.Nodes) > 1) {
 						conditional = false
 					}
@@ -222,7 +227,7 @@ func (c nvdCVE) affects(p Product) (hit, conditional bool) {
 			}
 		}
 	}
-	return hit, hit && conditional
+	return hit, hit && conditional, fixed
 }
 
 func (c nvdCVE) toCVE(conditional bool) CVE {
@@ -280,7 +285,7 @@ type cveStore struct {
 	cache map[string]cveEntry
 
 	gate chan struct{} // one NVD request at a time
-	last time.Time     // guarded by gate
+	sent []time.Time   // recent request times, guarded by gate
 }
 
 var cves = &cveStore{cache: map[string]cveEntry{}, gate: make(chan struct{}, 1)}
@@ -306,8 +311,10 @@ func (s *cveStore) Lookup(ctx context.Context, p Product) ([]CVE, error) {
 		if v.CVE.Status == "Rejected" {
 			continue
 		}
-		if hit, cond := v.CVE.affects(p); hit {
-			list = append(list, v.CVE.toCVE(cond))
+		if hit, cond, fixed := v.CVE.affects(p); hit {
+			item := v.CVE.toCVE(cond)
+			item.FixedIn = fixed
+			list = append(list, item)
 		}
 	}
 	addEPSS(ctx, list)
@@ -341,20 +348,22 @@ func (s *cveStore) queryNVD(ctx context.Context, cpe string) (*nvdResponse, erro
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	// Public limit is 5 requests per 30s; 50 with NVD_API_KEY.
-	apiKey := os.Getenv("NVD_API_KEY")
-	spacing := 6 * time.Second
+	// Public limit is 5 requests in a rolling 30s window; 50 with a key.
+	apiKey, limit := os.Getenv("NVD_API_KEY"), 5
 	if apiKey != "" {
-		spacing = 700 * time.Millisecond
+		limit = 50
 	}
-	if wait := spacing - time.Since(s.last); wait > 0 {
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	if len(s.sent) >= limit {
+		if wait := 31*time.Second - time.Since(s.sent[len(s.sent)-limit]); wait > 0 {
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
+		s.sent = s.sent[len(s.sent)-limit+1:]
 	}
-	defer func() { s.last = time.Now() }()
+	s.sent = append(s.sent, time.Now())
 
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()

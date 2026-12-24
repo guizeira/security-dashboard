@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -26,6 +27,43 @@ type httpResult struct {
 // fetchHTTP sends one GET to an already-validated address, never following
 // redirects: a redirect could point at an internal host.
 func fetchHTTP(ctx context.Context, t *Target, scheme string, port int) (*httpResult, error) {
+	return fetchPath(ctx, t, scheme, port, "/")
+}
+
+// fetchPage is fetchHTTP plus redirects that stay on the same origin
+// ("/" -> "/login"), which keep using the validated address.
+func fetchPage(ctx context.Context, t *Target, scheme string, port int) (*httpResult, error) {
+	path := "/"
+	for hop := 0; ; hop++ {
+		r, err := fetchPath(ctx, t, scheme, port, path)
+		if err != nil || hop == 3 || r.Status < 300 || r.Status > 399 {
+			return r, err
+		}
+		next, ok := sameOriginPath(t.Host, scheme, port, path, r.Header.Get("Location"))
+		if !ok || next == path {
+			return r, nil
+		}
+		path = next
+	}
+}
+
+func sameOriginPath(host, scheme string, port int, base, location string) (string, bool) {
+	b, err := url.Parse(scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port)) + base)
+	if err != nil || location == "" {
+		return "", false
+	}
+	u, err := b.Parse(location)
+	if err != nil || u.Scheme != scheme || !strings.EqualFold(u.Hostname(), host) {
+		return "", false
+	}
+	p := u.Port()
+	if p == "" {
+		p = map[string]string{"http": "80", "https": "443"}[scheme]
+	}
+	return u.RequestURI(), p == strconv.Itoa(port)
+}
+
+func fetchPath(ctx context.Context, t *Target, scheme string, port int, path string) (*httpResult, error) {
 	addr := net.JoinHostPort(t.PrimaryAddr().String(), strconv.Itoa(port))
 	serverName := t.Host
 	if t.IsIP() {
@@ -53,7 +91,7 @@ func fetchHTTP(ctx context.Context, t *Target, scheme string, port int) (*httpRe
 	if !(scheme == "http" && port == 80) && !(scheme == "https" && port == 443) {
 		host += ":" + strconv.Itoa(port)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+host+"/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+host+path, nil)
 	if err != nil {
 		return nil, err
 	}

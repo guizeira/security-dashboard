@@ -2,12 +2,18 @@ package handlers
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/rsa"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"log"
+	"math"
 	"net"
 	"os/exec"
 	"regexp"
@@ -21,7 +27,7 @@ import (
 )
 
 // Deep analysis of a single port. Everything here is read-only: version
-// detection, handshakes and one GET. The tool is public and accepts third
+// detection, handshakes and plain GETs. The tool is public and accepts third
 // party targets, so it never runs exploit, brute-force or "vuln" scripts;
 // CVEs come from matching the disclosed version against NVD.
 
@@ -31,13 +37,27 @@ type tlsVersion struct {
 	Legacy  bool   `json:"legacy"`
 }
 
+type certInfo struct {
+	Subject  string   `json:"subject"`
+	Issuer   string   `json:"issuer"`
+	Names    []string `json:"names"`
+	NotAfter string   `json:"not_after"`
+	DaysLeft int      `json:"days_left"`
+	Key      string   `json:"key"`
+	WeakKey  bool     `json:"-"`
+	Trusted  bool     `json:"trusted"`
+	Problem  string   `json:"problem"`
+}
+
 type productReport struct {
 	Product
-	CVEs   []CVE          `json:"cves"`
-	Total  int            `json:"total"`
-	Counts map[string]int `json:"counts"`
-	Error  string         `json:"error,omitempty"`
-	Distro bool           `json:"distro"`
+	CVEs    []CVE          `json:"cves"`
+	Total   int            `json:"total"`
+	Counts  map[string]int `json:"counts"`
+	Error   string         `json:"error,omitempty"`
+	Distro  bool           `json:"distro"`
+	Life    *lifecycle     `json:"life"`
+	FixedIn string         `json:"fixed_in"` // covers every CVE with a known fix
 }
 
 type deepReport struct {
@@ -47,13 +67,18 @@ type deepReport struct {
 	Edge     bool            `json:"edge"`
 	Title    string          `json:"title"`
 	Status   int             `json:"status"`
+	Redirect string          `json:"redirect"`
 	Headers  []headerCheck   `json:"headers"`
 	TLS      []tlsVersion    `json:"tls"`
-	Risk     string          `json:"risk"`
+	Cert     *certInfo       `json:"cert"`
+	Findings []Finding       `json:"findings"`
 	Products []productReport `json:"products"`
 }
 
-const maxCVEsShown = 25
+const (
+	maxCVEsShown = 100
+	maxProducts  = 6 // each one may cost a rate-limited NVD request
+)
 
 var errPortSilent = errors.New("the port did not answer this time, run the scan again")
 
@@ -165,9 +190,13 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 		Port:     port,
 		Edge:     edgePort && isCloudflare(t.PrimaryAddr()),
 		Products: []productReport{},
-		Risk:     exposureRisks[port],
+		Findings: []Finding{},
 	}
+	add := func(f ...Finding) { r.Findings = append(r.Findings, f...) }
+	add(exposureFindings(port)...)
+
 	var products []Product
+	var ssh *sshAlgorithms
 	scheme, distro := "", false
 
 	if r.Edge {
@@ -195,57 +224,93 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 		case s.Tunnel == "ssl":
 			r.Service += " (TLS)"
 			scheme = "tls"
+		case s.Name == "ssh":
+			step("Reading SSH algorithms...")
+			var err error
+			if ssh, err = probeSSH(ctx, t, port); err != nil {
+				log.Printf("deep ssh %s:%d: %v", t.Host, port, err)
+			} else {
+				add(sshFindings(ssh)...)
+			}
 		}
 	}
 
 	if scheme == "http" || scheme == "https" {
 		step("Inspecting HTTP response...")
-		hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		if h, err := fetchHTTP(hctx, t, scheme, port); err == nil {
-			if r.Edge && !classifyEdge(port, h.Status, h.Header).Online {
-				cancel()
-				return r, errPortSilent
-			}
+		hctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		h, err := fetchPage(hctx, t, scheme, port)
+		cancel()
+		if r.Edge && (err != nil || !classifyEdge(port, h.Status, h.Header).Online) {
+			return r, errPortSilent
+		}
+		if err == nil {
 			r.Status, r.Title = h.Status, pageTitle(h.Body)
-			r.Headers = checkHeaders(h.Header, scheme == "https")
-			for _, p := range productsFromHTTP(h) {
-				products = addProduct(products, p)
-			}
 			server := h.Header.Get("Server")
 			distro = distro || isDistroBuild(server)
 			if r.Banner == "" {
 				r.Banner = server
 			}
-		} else if r.Edge {
-			cancel()
-			return r, errPortSilent
+			for _, p := range productsFromHTTP(h) {
+				products = addProduct(products, p)
+			}
+			if h.Status >= 300 && h.Status < 400 {
+				// A bare redirect has no content to protect.
+				r.Redirect = clip(h.Header.Get("Location"), 200)
+				if scheme == "http" && !strings.HasPrefix(strings.ToLower(r.Redirect), "https://") {
+					add(httpFindings(h, t.Host, false, nil)...)
+				}
+			} else {
+				r.Headers = checkHeaders(h.Header, scheme == "https")
+				add(httpFindings(h, t.Host, scheme == "https", r.Headers)...)
+			}
 		}
-		cancel()
 	}
 	if scheme == "https" || scheme == "tls" {
-		step("Testing TLS versions...")
-		r.TLS = tlsVersions(ctx, t, port)
+		step("Testing TLS versions, ciphers and certificate...")
+		var weak []string
+		r.TLS, weak, r.Cert = inspectTLS(ctx, t, port)
+		add(tlsFindings(r.TLS, weak, r.Cert, r.Edge)...)
 	}
 
-	if len(products) > 4 {
-		products = products[:4]
+	if len(products) > maxProducts {
+		products = products[:maxProducts]
 	}
 	for _, p := range products {
-		step("Searching CVEs for " + p.Name + " " + p.Version + "...")
-		pr := productReport{Product: p, CVEs: []CVE{}, Counts: map[string]int{}, Distro: distro}
-		list, err := cves.Lookup(ctx, p)
-		if err != nil {
-			log.Printf("cve lookup %s %s: %v", p.Name, p.Version, err)
-			pr.Error = "CVE database unavailable, try again in a minute"
-		}
-		pr.Total = len(list)
-		for _, c := range list {
-			pr.Counts[c.Severity]++
-		}
-		pr.CVEs = append(pr.CVEs, list[:min(len(list), maxCVEsShown)]...)
+		step("Searching CVEs for " + displayName(p) + "...")
+		pr := buildProductReport(ctx, p, ssh)
+		// OpenSSH nearly always comes from the distribution, and Red Hat
+		// builds do not say so in the banner.
+		pr.Distro = (distro || p.Name == "openssh") && !p.Client
+		add(productFindings(pr)...)
 		r.Products = append(r.Products, pr)
 	}
+	sortFindings(r.Findings)
 	return r, nil
+}
+
+func buildProductReport(ctx context.Context, p Product, ssh *sshAlgorithms) productReport {
+	pr := productReport{Product: p, CVEs: []CVE{}, Counts: map[string]int{}, Life: lookupLifecycle(ctx, p)}
+	list, err := cves.Lookup(ctx, p)
+	if err != nil {
+		log.Printf("cve lookup %s %s: %v", p.Name, p.Version, err)
+		pr.Error = "CVE database unavailable, try again in a minute"
+		return pr
+	}
+	for _, c := range list {
+		// The handshake shows the countermeasure, whatever the version says.
+		if c.ID == "CVE-2023-48795" && ssh != nil && !ssh.terrapin() {
+			continue
+		}
+		pr.Total++
+		pr.Counts[c.Severity]++
+		if c.FixedIn != "" && (pr.FixedIn == "" || compareVersions(c.FixedIn, pr.FixedIn) > 0) {
+			pr.FixedIn = c.FixedIn
+		}
+		if len(pr.CVEs) < maxCVEsShown {
+			pr.CVEs = append(pr.CVEs, c)
+		}
+	}
+	return pr
 }
 
 func isDistroBuild(s string) bool {
@@ -299,7 +364,7 @@ func parseNmapXML(b []byte) (nmapServiceInfo, bool) {
 }
 
 func nmapService(ctx context.Context, t *Target, port int) (nmapServiceInfo, bool) {
-	args := []string{"-Pn", "-sV", "--version-intensity", "9", "-T4",
+	args := []string{"-Pn", "-sV", "-T4",
 		"--host-timeout", "60s", "-oX", "-", "-p", strconv.Itoa(port)}
 	if t.PrimaryAddr().Is6() {
 		args = append(args, "-6")
@@ -395,43 +460,154 @@ func productsFromHTTP(h *httpResult) []Product {
 	if m := generatorRe.FindStringSubmatch(h.Body); m != nil {
 		add(m[1], m[2])
 	}
+	// Libraries are visible in the page even when a CDN hides the server.
+	for _, tag := range scriptTagRe.FindAllString(h.Body, 300) {
+		src := srcRe.FindStringSubmatch(tag)
+		if src == nil {
+			continue
+		}
+		for _, re := range []*regexp.Regexp{libraryRe, wpJQueryRe} {
+			if m := re.FindStringSubmatch(src[1]); m != nil {
+				id := libraryProducts[strings.ToLower(m[1])]
+				if id[1] == "angularjs" && !strings.HasPrefix(m[2], "1.") {
+					break // Angular 2+ is a different product
+				}
+				if p, ok := newProduct(id[0], id[1], m[2]); ok {
+					p.Client = true
+					out = addProduct(out, p)
+				}
+				break
+			}
+		}
+	}
 	return out
+}
+
+// jquery-3.3.1.min.js, jquery/3.3.1/jquery.js, jquery@3.3.1/dist/... but not
+// plugins such as jquery-ui or jquery-migrate.
+var (
+	libraryRe  = regexp.MustCompile(`(?i)(?:^|[/@])(jquery|bootstrap|angularjs|angular|lodash|moment)(?:\.js)?[-.@/]v?(\d+\.\d+\.\d+)`)
+	wpJQueryRe = regexp.MustCompile(`(?i)/wp-includes/js/jquery/(jquery)(?:\.min)?\.js\?ver=(\d+\.\d+\.\d+)`)
+)
+
+var libraryProducts = map[string][2]string{
+	"jquery":    {"jquery", "jquery"},
+	"bootstrap": {"getbootstrap", "bootstrap"},
+	"angularjs": {"angularjs", "angularjs"},
+	"angular":   {"angularjs", "angularjs"},
+	"lodash":    {"lodash", "lodash"},
+	"moment":    {"momentjs", "moment"},
 }
 
 // ======================================================
 // TLS
 // ======================================================
 
-func tlsVersions(ctx context.Context, t *Target, port int) []tlsVersion {
-	suites := []uint16{}
+// Broken ciphers only; Go also calls CBC and RSA key exchange insecure.
+func brokenSuites() []uint16 {
+	out := []uint16{}
+	for _, s := range tls.InsecureCipherSuites() {
+		if strings.Contains(s.Name, "RC4") || strings.Contains(s.Name, "3DES") {
+			out = append(out, s.ID)
+		}
+	}
+	return out
+}
+
+func inspectTLS(ctx context.Context, t *Target, port int) ([]tlsVersion, []string, *certInfo) {
+	all := []uint16{}
 	for _, s := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
-		suites = append(suites, s.ID) // legacy servers may only offer these
+		all = append(all, s.ID) // legacy servers may only offer these
 	}
 	serverName := t.Host
 	if t.IsIP() {
 		serverName = ""
 	}
+	handshake := func(minV, maxV uint16, suites []uint16) *tls.ConnectionState {
+		dctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		d := tls.Dialer{Config: &tls.Config{
+			ServerName: serverName, InsecureSkipVerify: true, // judged in describeCert
+			MinVersion: minV, MaxVersion: maxV, CipherSuites: suites,
+		}}
+		conn, err := d.DialContext(dctx, "tcp", net.JoinHostPort(t.PrimaryAddr().String(), strconv.Itoa(port)))
+		if err != nil {
+			return nil
+		}
+		defer conn.Close()
+		st := conn.(*tls.Conn).ConnectionState()
+		return &st
+	}
+
 	versions := []uint16{tls.VersionTLS10, tls.VersionTLS11, tls.VersionTLS12, tls.VersionTLS13}
-	out := make([]tlsVersion, len(versions))
+	states := make([]*tls.ConnectionState, len(versions)+1)
 	var wg sync.WaitGroup
 	for i, v := range versions {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out[i] = tlsVersion{Name: tls.VersionName(v), Legacy: v < tls.VersionTLS12}
-			dctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-			defer cancel()
-			d := tls.Dialer{Config: &tls.Config{
-				ServerName: serverName, InsecureSkipVerify: true,
-				MinVersion: v, MaxVersion: v, CipherSuites: suites,
-			}}
-			conn, err := d.DialContext(dctx, "tcp", net.JoinHostPort(t.PrimaryAddr().String(), strconv.Itoa(port)))
-			if err == nil {
-				out[i].Enabled = true
-				conn.Close()
-			}
+			states[i] = handshake(v, v, all)
 		}()
 	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		states[len(versions)] = handshake(tls.VersionTLS10, tls.VersionTLS12, brokenSuites())
+	}()
 	wg.Wait()
-	return out
+
+	out := make([]tlsVersion, len(versions))
+	var cert *certInfo
+	for i, v := range versions {
+		out[i] = tlsVersion{Name: tls.VersionName(v), Enabled: states[i] != nil, Legacy: v < tls.VersionTLS12}
+		if states[i] != nil && len(states[i].PeerCertificates) > 0 {
+			cert = describeCert(states[i].PeerCertificates, serverName, time.Now())
+		}
+	}
+	weak := []string{}
+	if st := states[len(versions)]; st != nil {
+		weak = append(weak, tls.CipherSuiteName(st.CipherSuite))
+	}
+	return out, weak, cert
+}
+
+func describeCert(chain []*x509.Certificate, serverName string, now time.Time) *certInfo {
+	c := chain[0]
+	info := &certInfo{
+		Subject:  c.Subject.CommonName,
+		Issuer:   strings.Join(append(append([]string{}, c.Issuer.Organization...), c.Issuer.CommonName), " "),
+		Names:    c.DNSNames,
+		NotAfter: c.NotAfter.UTC().Format("2006-01-02"),
+		DaysLeft: int(math.Floor(c.NotAfter.Sub(now).Hours() / 24)),
+		Key:      c.PublicKeyAlgorithm.String(),
+	}
+	if len(info.Names) > 30 {
+		info.Names = info.Names[:30]
+	}
+	switch k := c.PublicKey.(type) {
+	case *rsa.PublicKey:
+		info.Key, info.WeakKey = fmt.Sprintf("RSA %d", k.N.BitLen()), k.N.BitLen() < 2048
+	case *ecdsa.PublicKey:
+		info.Key, info.WeakKey = fmt.Sprintf("ECDSA %d", k.Curve.Params().BitSize), k.Curve.Params().BitSize < 256
+	}
+	inter := x509.NewCertPool()
+	for _, ic := range chain[1:] {
+		inter.AddCert(ic)
+	}
+	_, err := c.Verify(x509.VerifyOptions{DNSName: serverName, Intermediates: inter, CurrentTime: now})
+	var hostErr x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	switch {
+	case err == nil:
+		info.Trusted = true
+	case errors.As(err, &hostErr):
+		info.Problem = "It does not cover " + serverName
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		info.Problem = "It is expired or not valid yet"
+	case bytes.Equal(c.RawIssuer, c.RawSubject):
+		info.Problem = "It is self-signed"
+	default:
+		info.Problem = "Its issuer is unknown or the intermediate certificate is missing"
+	}
+	return info
 }

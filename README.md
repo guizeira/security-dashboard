@@ -228,7 +228,9 @@ go run .
 
 **Cloudflare targets:** the edge accepts TCP on 13 ports for every site, so those are only reported when an HTTP request reaches a live service.
 
-**CVEs** are matched by disclosed version against [NVD](https://nvd.nist.gov/), with [EPSS](https://www.first.org/epss/) scores and CISA KEV flags. No exploit or brute-force script is run, so matches are potential, not confirmed. Set `NVD_API_KEY` (optional) to raise the NVD rate limit.
+**CVEs** are matched by disclosed version against [NVD](https://nvd.nist.gov/), with [EPSS](https://www.first.org/epss/) scores and CISA KEV flags. No exploit or brute-force script is run, so matches are potential, not confirmed. Support status comes from [endoflife.date](https://endoflife.date/).
+
+**Deep analysis** returns prioritized findings with a fix for each: exposure, TLS versions, weak ciphers, certificate, SSH algorithms (including Terrapin), headers, cookies, mixed content, scripts without SRI and outdated browser libraries. Findings are marked as observed or inferred from the version. Set `NVD_API_KEY` (optional) to raise the NVD rate limit.
 
 <details>
 <summary><b>📋 Example — DNS lookup</b></summary>
