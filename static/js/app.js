@@ -326,6 +326,11 @@ async function lookup() {
     });
 }
 
+// No inline scripts or handlers in the HTML: the CSP blocks them.
+if (typeof lucide !== "undefined") lucide.createIcons();
+
+document.getElementById("analyze").addEventListener("click", lookup);
+
 document.getElementById("target").addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
         lookup();

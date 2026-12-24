@@ -14,6 +14,20 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/recover"
 )
 
+// cloudflareinsights.com: Web Analytics beacon injected by Cloudflare at the edge.
+const contentSecurityPolicy = "default-src 'none'; " +
+	"script-src 'self' https://static.cloudflareinsights.com; " +
+	"style-src 'self' https://fonts.googleapis.com; " +
+	"font-src https://fonts.gstatic.com; " +
+	"img-src 'self' data:; " +
+	"connect-src 'self' https://cloudflareinsights.com; " +
+	"base-uri 'none'; " +
+	"form-action 'self'; " +
+	"frame-ancestors 'none'"
+
+const permissionsPolicy = "accelerometer=(), browsing-topics=(), camera=(), geolocation=(), " +
+	"gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+
 func main() {
 	app := fiber.New(fiber.Config{
 		ReadTimeout:           10 * time.Second,
@@ -25,6 +39,9 @@ func main() {
 
 	app.Use(recover.New())
 	app.Use(func(c *fiber.Ctx) error {
+		c.Set("Strict-Transport-Security", "max-age=31536000")
+		c.Set("Content-Security-Policy", contentSecurityPolicy)
+		c.Set("Permissions-Policy", permissionsPolicy)
 		c.Set("X-Content-Type-Options", "nosniff")
 		c.Set("X-Frame-Options", "DENY")
 		c.Set("Referrer-Policy", "strict-origin-when-cross-origin")

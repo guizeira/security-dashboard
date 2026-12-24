@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="/static/css/style.css?v=301" />
-    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="/static/vendor/lucide-1.96.0.min.js"></script>
 </head>
 <body>
 
@@ -57,7 +57,7 @@
                     <input type="text" id="target" placeholder="Enter target domain or IP..." autocomplete="off" spellcheck="false" />
                     <kbd class="input-hint">Enter ↵</kbd>
                 </div>
-                <button type="button" onclick="lookup()" class="btn-analyze">
+                <button type="button" id="analyze" class="btn-analyze">
                     <span class="btn-content">
                         <i data-lucide="activity"></i>
                         Analyze Target
@@ -96,7 +96,6 @@
 
     </div>
 
-    <script src="/static/js/app.js?v=307"></script>
-    <script>lucide.createIcons();</script>
+    <script src="/static/js/app.js?v=308"></script>
 </body>
 </html>
