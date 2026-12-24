@@ -34,6 +34,11 @@ type CVE struct {
 	EPSS        float64 `json:"epss"`        // probability of exploitation in 30 days
 	Conditional bool    `json:"conditional"` // also depends on platform or configuration
 	FixedIn     string  `json:"fixed_in"`
+	// Filled only on an opt-in "deep exploitability" request. Describe the
+	// flaw and point to published material; they never probe the target.
+	Vector   string   `json:"vector,omitempty"`   // CVSS base vector string
+	Exploits []string `json:"exploits,omitempty"` // references NVD tags as Exploit
+	Patches  []string `json:"patches,omitempty"`  // references NVD tags as Patch
 }
 
 // ======================================================
@@ -63,6 +68,7 @@ type nvdMetric struct {
 	Data         struct {
 		BaseScore    float64 `json:"baseScore"`
 		BaseSeverity string  `json:"baseSeverity"`
+		VectorString string  `json:"vectorString"`
 	} `json:"cvssData"`
 }
 
@@ -82,6 +88,10 @@ type nvdCVE struct {
 		V2  []nvdMetric `json:"cvssMetricV2"`
 	} `json:"metrics"`
 	Configurations []nvdConfig `json:"configurations"`
+	References     []struct {
+		URL  string   `json:"url"`
+		Tags []string `json:"tags"`
+	} `json:"references"`
 }
 
 type nvdResponse struct {
@@ -257,10 +267,20 @@ func (c nvdCVE) toCVE(conditional bool) CVE {
 			}
 		}
 		out.Score = m.Data.BaseScore
+		out.Vector = m.Data.VectorString
 		if out.Severity = m.Data.BaseSeverity; out.Severity == "" {
 			out.Severity = m.BaseSeverity
 		}
 		break
+	}
+	for _, r := range c.References {
+		for _, tag := range r.Tags {
+			if tag == "Exploit" && len(out.Exploits) < 4 {
+				out.Exploits = append(out.Exploits, r.URL)
+			} else if tag == "Patch" && len(out.Patches) < 3 {
+				out.Patches = append(out.Patches, r.URL)
+			}
+		}
 	}
 	return out
 }

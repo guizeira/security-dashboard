@@ -146,6 +146,9 @@ func StreamDeep(c *fiber.Ctx) error {
 	if err := scans.acquire(client); err != nil {
 		return SSEError(c, err.Error())
 	}
+	// Read every request value before the stream writer: by the time it runs
+	// the fasthttp context is released and c.Query would panic.
+	full := c.Query("deep") == "1"
 	log.Printf("deep start client=%s target=%s port=%d", client, t.Host, port)
 
 	setSSEHeaders(c)
@@ -177,7 +180,7 @@ func StreamDeep(c *fiber.Ctx) error {
 			}
 		}()
 
-		report, err := deepScan(ctx, t, port, func(msg string) { _ = out.send("step", msg) })
+		report, err := deepScan(ctx, t, port, full, func(msg string) { _ = out.send("step", msg) })
 		close(stop)
 		beat.Wait() // the writer is invalid once this function returns
 
@@ -193,7 +196,7 @@ func StreamDeep(c *fiber.Ctx) error {
 	return nil
 }
 
-func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deepReport, error) {
+func deepScan(ctx context.Context, t *Target, port int, full bool, step func(string)) (deepReport, error) {
 	edgeScheme, edgePort := cloudflarePorts[port]
 	r := deepReport{
 		Port:     port,
@@ -306,7 +309,7 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 	}
 	for _, p := range products {
 		step("Searching CVEs for " + displayName(p) + "...")
-		pr := buildProductReport(ctx, p, ssh)
+		pr := buildProductReport(ctx, p, ssh, full)
 		// OpenSSH nearly always comes from the distribution, and Red Hat
 		// builds do not say so in the banner.
 		pr.Distro = (distro || p.Name == "openssh") && !p.Client
@@ -317,7 +320,7 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 	return r, nil
 }
 
-func buildProductReport(ctx context.Context, p Product, ssh *sshAlgorithms) productReport {
+func buildProductReport(ctx context.Context, p Product, ssh *sshAlgorithms, full bool) productReport {
 	pr := productReport{Product: p, CVEs: []CVE{}, Counts: map[string]int{}, Life: lookupLifecycle(ctx, p)}
 	list, err := cves.Lookup(ctx, p)
 	if err != nil {
@@ -336,6 +339,10 @@ func buildProductReport(ctx context.Context, p Product, ssh *sshAlgorithms) prod
 			pr.FixedIn = c.FixedIn
 		}
 		if len(pr.CVEs) < maxCVEsShown {
+			if !full {
+				// The exploitability detail is opt-in; keep the default light.
+				c.Vector, c.Exploits, c.Patches = "", nil, nil
+			}
 			pr.CVEs = append(pr.CVEs, c)
 		}
 	}

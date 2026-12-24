@@ -409,7 +409,7 @@ function loadHTTP(target) {
 // One session per scanned target. Reports are kept so switching between
 // ports is instant, and requests run one at a time in the order asked.
 function newDeepSession() {
-    return { ready: false, failed: false, queue: [], running: null, source: null, step: "", selected: null, results: new Map() };
+    return { ready: false, failed: false, exploit: false, queue: [], running: null, source: null, step: "", selected: null, results: new Map() };
 }
 
 let deep = newDeepSession();
@@ -428,9 +428,15 @@ function portsCard() {
                     <h3 ${tt("Exposed Ports")}</h3>
                     <span class="ports-count" id="ports-count" role="status" ${tt("Scanning...")}</span>
                 </div>
-                <button type="button" class="btn-deep" id="deep-all" hidden>
-                    ${icon("layers")} <span ${tt("Analyze all")}</span>
-                </button>
+                <div class="ports-tools">
+                    <label class="switch" ${tip("Describes the flaw and links to published material. It does not run anything against the target.")}>
+                        <input type="checkbox" id="deep-exploit">
+                        <span ${tt("Deep exploitability check")}</span>
+                    </label>
+                    <button type="button" class="btn-deep" id="deep-all" hidden>
+                        ${icon("layers")} <span ${tt("Analyze all")}</span>
+                    </button>
+                </div>
             </div>
             <div class="card-body">
                 <div id="ports-progress"></div>
@@ -520,6 +526,21 @@ function paintPanel() {
     panel.innerHTML = `<h3 class="deep-title" ${tt(`Port ${port}`)}</h3>${html}`;
 }
 
+// Ticking the box changes what the server sends, so cached reports are
+// dropped and the open port is analyzed again.
+function setExploit(on) {
+    deep.exploit = on;
+    deep.results.clear();
+    deep.queue = [];
+    if (deep.running && deep.source) {
+        deep.source.close();
+        deep.running = null;
+    }
+    if (deep.selected) enqueueDeep([deep.selected]);
+    paintTiles();
+    paintPanel();
+}
+
 function selectPort(port) {
     deep.selected = port;
     const result = deep.results.get(port);
@@ -553,7 +574,7 @@ function pumpDeep() {
 }
 
 function runDeep(session, port, attempt) {
-    const source = new EventSource(`/api/deep-scan?target=${encodeURIComponent(currentTarget)}&port=${encodeURIComponent(port)}`);
+    const source = new EventSource(`/api/deep-scan?target=${encodeURIComponent(currentTarget)}&port=${encodeURIComponent(port)}${deep.exploit ? "&deep=1" : ""}`);
     session.source = source;
     let finished = false;
     const finish = (result) => {
@@ -718,6 +739,45 @@ async function copyReport(btn) {
     setTimeout(() => setText(btn, "Copy report"), 2000);
 }
 
+function cvssFacts(vector) {
+    const m = {};
+    vector.split("/").forEach(part => { const [k, v] = part.split(":"); m[k] = v; });
+    const names = {
+        AV: ["Attack vector", { N: "Network", A: "Adjacent", L: "Local", P: "Physical" }],
+        PR: ["Privileges", { N: "None", L: "Low", H: "High" }],
+        UI: ["User interaction", { N: "None", R: "Required" }],
+    };
+    return Object.entries(names)
+        .filter(([k, [, map]]) => map[m[k]])
+        .map(([k, [label, map]]) => `<span class="pill">${esc(tr(label))}: ${esc(tr(map[m[k]]))}</span>`)
+        .join("");
+}
+
+function refLinks(label, urls) {
+    if (!urls || !urls.length) return "";
+    return `<p class="cve-refs"><span ${tt(label)}</span> ${urls
+        .map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer nofollow">${i + 1}</a>`).join(" ")}</p>`;
+}
+
+// Opt-in detail: how reachable the flaw is and where published material
+// lives. Built only from public databases, never by probing the target.
+function cveExploit(c) {
+    if (!c.vector && !c.exploits && !c.patches) return "";
+    const q = encodeURIComponent(c.id);
+    return `
+        <details class="cve-deep">
+            <summary ${tt("Exploitability")}</summary>
+            ${c.vector ? `<div class="cve-facts">${cvssFacts(c.vector)}</div>` : ""}
+            ${refLinks("Public exploit or PoC", c.exploits)}
+            ${refLinks("Patch", c.patches)}
+            <p class="cve-search">
+                <a href="https://github.com/search?type=repositories&q=${q}" target="_blank" rel="noopener noreferrer nofollow" ${tt("Search PoCs on GitHub")}</a>
+                <a href="https://www.exploit-db.com/search?cve=${q}" target="_blank" rel="noopener noreferrer nofollow" ${tt("Search Exploit-DB")}</a>
+            </p>
+        </details>
+    `;
+}
+
 function renderCVE(c) {
     const sev = /^[A-Z]+$/.test(c.severity) ? c.severity.toLowerCase() : "unknown";
     return `
@@ -732,9 +792,14 @@ function renderCVE(c) {
                 <span class="cve-date">${esc(c.published)}</span>
             </div>
             <p lang="en">${esc(c.summary)}</p>
+            ${cveExploit(c)}
         </li>
     `;
 }
+
+document.getElementById("results").addEventListener("change", (e) => {
+    if (e.target.id === "deep-exploit") setExploit(e.target.checked);
+});
 
 document.getElementById("results").addEventListener("click", (e) => {
     const btn = e.target.closest("button");
