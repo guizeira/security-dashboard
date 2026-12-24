@@ -60,7 +60,16 @@ type productReport struct {
 	FixedIn string         `json:"fixed_in"` // covers every CVE with a known fix
 }
 
+// reportCheck is one protocol-specific line of the report.
+type reportCheck struct {
+	Name string `json:"name"`
+	OK   bool   `json:"ok"`
+	Text string `json:"text"`
+}
+
 type deepReport struct {
+	Greeting string          `json:"greeting"`
+	Checks   []reportCheck   `json:"checks"`
 	Port     int             `json:"port"`
 	Service  string          `json:"service"`
 	Banner   string          `json:"banner"`
@@ -84,7 +93,7 @@ var errPortSilent = errors.New("the port did not answer this time, run the scan 
 
 // Services that should rarely face the internet.
 var exposureRisks = map[int]string{
-	21:    "FTP sends credentials in clear text. Prefer SFTP.",
+	21:    "FTP is obsolete and usually sends passwords in clear text. Prefer SFTP.",
 	23:    "Telnet is unencrypted. Replace it with SSH.",
 	111:   "RPC portmapper discloses internal services and is abused for amplification.",
 	135:   "Windows RPC should not be reachable from the internet.",
@@ -193,10 +202,10 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 		Findings: []Finding{},
 	}
 	add := func(f ...Finding) { r.Findings = append(r.Findings, f...) }
-	add(exposureFindings(port)...)
 
 	var products []Product
 	var ssh *sshAlgorithms
+	var ftp *ftpInfo
 	scheme, distro := "", false
 
 	if r.Edge {
@@ -224,6 +233,18 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 		case s.Tunnel == "ssl":
 			r.Service += " (TLS)"
 			scheme = "tls"
+		case s.Name == "ftp":
+			step("Checking FTP logins and encryption...")
+			var err error
+			if ftp, err = probeFTP(ctx, t, port); err != nil {
+				log.Printf("deep ftp %s:%d: %v", t.Host, port, err)
+				break
+			}
+			r.Greeting, r.Checks = ftp.Greeting, ftp.checks()
+			add(ftp.findings()...)
+			if ftp.TLS {
+				scheme = "tls"
+			}
 		case s.Name == "ssh":
 			step("Reading SSH algorithms...")
 			var err error
@@ -233,6 +254,10 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 				add(sshFindings(ssh)...)
 			}
 		}
+	}
+
+	if ftp == nil { // the FTP findings already cover the exposure
+		add(exposureFindings(port)...)
 	}
 
 	if scheme == "http" || scheme == "https" {
@@ -268,7 +293,11 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 	if scheme == "https" || scheme == "tls" {
 		step("Testing TLS versions, ciphers and certificate...")
 		var weak []string
-		r.TLS, weak, r.Cert = inspectTLS(ctx, t, port)
+		r.TLS, weak, r.Cert = inspectTLS(ctx, t, port, ftp != nil)
+		// No handshake at all says nothing about which versions are enabled.
+		if !slices.ContainsFunc(r.TLS, func(v tlsVersion) bool { return v.Enabled }) {
+			r.TLS = nil
+		}
 		add(tlsFindings(r.TLS, weak, r.Cert, r.Edge)...)
 	}
 
@@ -514,7 +543,7 @@ func brokenSuites() []uint16 {
 	return out
 }
 
-func inspectTLS(ctx context.Context, t *Target, port int) ([]tlsVersion, []string, *certInfo) {
+func inspectTLS(ctx context.Context, t *Target, port int, ftp bool) ([]tlsVersion, []string, *certInfo) {
 	all := []uint16{}
 	for _, s := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
 		all = append(all, s.ID) // legacy servers may only offer these
@@ -523,19 +552,34 @@ func inspectTLS(ctx context.Context, t *Target, port int) ([]tlsVersion, []strin
 	if t.IsIP() {
 		serverName = ""
 	}
+	ftpSlot := make(chan struct{}, 2)
 	handshake := func(minV, maxV uint16, suites []uint16) *tls.ConnectionState {
-		dctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		d := tls.Dialer{Config: &tls.Config{
-			ServerName: serverName, InsecureSkipVerify: true, // judged in describeCert
-			MinVersion: minV, MaxVersion: maxV, CipherSuites: suites,
-		}}
-		conn, err := d.DialContext(dctx, "tcp", net.JoinHostPort(t.PrimaryAddr().String(), strconv.Itoa(port)))
+		var raw net.Conn
+		var err error
+		if ftp {
+			// FTP servers often cap connections per address.
+			ftpSlot <- struct{}{}
+			defer func() { <-ftpSlot }()
+			raw, err = dialFTPTLS(dctx, t, port)
+		} else {
+			d := net.Dialer{Timeout: 6 * time.Second}
+			raw, err = d.DialContext(dctx, "tcp", net.JoinHostPort(t.PrimaryAddr().String(), strconv.Itoa(port)))
+		}
 		if err != nil {
 			return nil
 		}
-		defer conn.Close()
-		st := conn.(*tls.Conn).ConnectionState()
+		defer raw.Close()
+		_ = raw.SetDeadline(time.Now().Add(8 * time.Second))
+		conn := tls.Client(raw, &tls.Config{
+			ServerName: serverName, InsecureSkipVerify: true, // judged in describeCert
+			MinVersion: minV, MaxVersion: maxV, CipherSuites: suites,
+		})
+		if conn.HandshakeContext(dctx) != nil {
+			return nil
+		}
+		st := conn.ConnectionState()
 		return &st
 	}
 

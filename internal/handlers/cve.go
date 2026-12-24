@@ -288,6 +288,12 @@ type cveStore struct {
 	sent []time.Time   // recent request times, guarded by gate
 }
 
+// NVD files the same software under more than one vendor.
+var extraVendors = map[string][]string{
+	"vsftpd_project:vsftpd": {"beasts"},
+	"proftpd:proftpd":       {"proftpd_project"},
+}
+
 var cves = &cveStore{cache: map[string]cveEntry{}, gate: make(chan struct{}, 1)}
 
 // Lookup returns the known CVEs for an exact product version, worst first.
@@ -302,19 +308,24 @@ func (s *cveStore) Lookup(ctx context.Context, p Product) ([]CVE, error) {
 
 	// Ask for the whole product: NVD's own version search silently omits
 	// CVEs whose range has no lower bound (e.g. "before 2.4.52").
-	raw, err := s.queryNVD(ctx, p.Vendor+":"+p.Name)
-	if err != nil {
-		return nil, err
-	}
-	list := []CVE{}
-	for _, v := range raw.Vulnerabilities {
-		if v.CVE.Status == "Rejected" {
-			continue
+	list, seen := []CVE{}, map[string]bool{}
+	for _, vendor := range append([]string{p.Vendor}, extraVendors[p.Vendor+":"+p.Name]...) {
+		q := p
+		q.Vendor = vendor
+		raw, err := s.queryNVD(ctx, q.Vendor+":"+q.Name)
+		if err != nil {
+			return nil, err
 		}
-		if hit, cond, fixed := v.CVE.affects(p); hit {
-			item := v.CVE.toCVE(cond)
-			item.FixedIn = fixed
-			list = append(list, item)
+		for _, v := range raw.Vulnerabilities {
+			if v.CVE.Status == "Rejected" || seen[v.CVE.ID] {
+				continue
+			}
+			if hit, cond, fixed := v.CVE.affects(q); hit {
+				seen[v.CVE.ID] = true
+				item := v.CVE.toCVE(cond)
+				item.FixedIn = fixed
+				list = append(list, item)
+			}
 		}
 	}
 	addEPSS(ctx, list)

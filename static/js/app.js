@@ -1,5 +1,4 @@
 let activeEventSource = null;
-let deepSource = null;
 let currentTarget = "";
 
 // Every value shown on the page comes from remote hosts (nmap banners,
@@ -53,13 +52,8 @@ function createSkeletonCard(title, idPrefix, iconName) {
         <div class="card-enterprise" id="${idPrefix}">
             <div class="card-header">
                 <div class="card-title-group">
-                    <div class="card-icon">
-                        <i data-lucide="${iconName}"></i>
-                    </div>
-                    <div>
-                        <h3>${title}</h3>
-                        <span class="card-subtitle">Live Intelligence</span>
-                    </div>
+                    <i data-lucide="${iconName}"></i>
+                    <h3>${title}</h3>
                 </div>
             </div>
             <div id="${idPrefix}-body" class="card-body">
@@ -159,7 +153,7 @@ async function lookup() {
 
     if (!target) return;
 
-    closeDeep();
+    resetDeep();
     if (activeEventSource) {
         if (activeEventSource.cleanup) activeEventSource.cleanup();
         else activeEventSource.close();
@@ -180,9 +174,9 @@ async function lookup() {
     }
 
     resultsDiv.innerHTML = `
+        ${portsCard()}
         ${createSkeletonCard("WHOIS Registry", "whois-card", "file-text")}
         ${createSkeletonCard("Location", "loc-card", "map-pin")}
-        ${createSkeletonCard("Exposed Ports", "ports-card", "cpu")}
         ${createSkeletonCard("HTTP Security", "http-card", "shield")}
         ${createSkeletonCard("DNS Records", "dns-card", "globe")}
         ${createSkeletonCard("Email", "mx-card", "mail")}
@@ -191,36 +185,18 @@ async function lookup() {
 
     if (typeof lucide !== "undefined") lucide.createIcons();
 
-    activeEventSource = initRealProgress(target, "ports-card-body");
-    const portsContainer = document.getElementById("ports-card-body");
-    let portsRendered = false;
+    activeEventSource = initRealProgress(target, "ports-progress");
+    const portsGrid = document.getElementById("ports-grid");
+    const session = deep;
 
     activeEventSource.addEventListener("port", (event) => {
         const port = JSON.parse(event.data);
-        if (!portsRendered) portsRendered = true;
-
-        if (!/^\d+$/.test(String(port.port))) return;
-        const portId = `port-${port.port}`;
-        if (!document.getElementById(portId)) {
-            const portHtml = `
-                <div class="port-item" id="${portId}">
-                    <div class="port-info">
-                        <span class="port-number">PORT ${esc(port.port)}</span>
-                        <span class="port-desc">${esc(port.service || "Unknown service")}</span>
-                        ${port.version ? `<span class="port-version">${esc(port.version)}</span>` : ""}
-                        ${port.note ? `<span class="port-note">${esc(port.note)}</span>` : ""}
-                    </div>
-                    <div class="port-actions">
-                        <span class="badge-open">${esc(String(port.status || "").toUpperCase())}</span>
-                        <button type="button" class="btn-deep" data-port="${esc(port.port)}" disabled title="Available when the scan finishes">
-                            <i data-lucide="scan-search"></i> Deep analysis
-                        </button>
-                    </div>
-                </div>
-            `;
-            portsContainer.insertAdjacentHTML('beforeend', portHtml);
-            if (typeof lucide !== "undefined") lucide.createIcons();
-        }
+        if (!/^\d+$/.test(String(port.port)) || document.getElementById(`port-${port.port}`)) return;
+        const next = [...portsGrid.children].find(el => Number(el.dataset.port) > Number(port.port));
+        if (next) next.insertAdjacentHTML("beforebegin", portTile(port));
+        else portsGrid.insertAdjacentHTML("beforeend", portTile(port));
+        if (typeof lucide !== "undefined") lucide.createIcons();
+        updatePortCount();
     });
 
     let edgeName = "";
@@ -232,23 +208,35 @@ async function lookup() {
         const why = edgeName
             ? `${edgeName} accepts connections on these ports for every site, but nothing answered behind them.`
             : "These ports accept the connection and close it without answering, usually a firewall or proxy.";
-        portsContainer.insertAdjacentHTML("beforeend", `
+        document.getElementById("ports-ignored").innerHTML = `
             <details class="port-ignored">
                 <summary>${list.length} port${list.length > 1 ? "s" : ""} ignored: no live service</summary>
                 <p>${esc(why)}</p>
                 <p class="port-version">${esc(list.join(", "))}</p>
             </details>
-        `);
+        `;
     });
 
-    // The server runs one scan per visitor at a time.
-    activeEventSource.addEventListener("done", () => setDeepButtons(true));
-
-    activeEventSource.addEventListener("result", (event) => {
-        const data = JSON.parse(event.data);
-        if (!data.length && !portsRendered) {
-            portsContainer.insertAdjacentHTML('beforeend', `<span class="data-value">No online services detected</span>`);
+    // The server runs one scan per visitor at a time, so analyses requested
+    // meanwhile wait in the queue.
+    const scanEnded = (completed) => {
+        if (session !== deep) return;
+        if (completed) {
+            document.getElementById("ports-progress").hidden = true;
+            if (!portsGrid.children.length) {
+                portsGrid.innerHTML = `<p class="ports-empty">No online services detected on the ports checked.</p>`;
+            }
         }
+        deep.ready = true;
+        deep.failed = !completed;
+        pumpDeep();
+    };
+    activeEventSource.addEventListener("done", () => scanEnded(true));
+    activeEventSource.addEventListener("scan-error", () => scanEnded(false));
+    activeEventSource.addEventListener("error", () => {
+        if (session !== deep || deep.ready) return;
+        document.getElementById("ports-progress").innerHTML = errorHtml("Connection lost, run the scan again");
+        scanEnded(false);
     });
 
     // ======================================================
@@ -429,51 +417,182 @@ function loadHTTP(target) {
 // DEEP ANALYSIS
 // ======================================================
 
-function setDeepButtons(enabled) {
-    document.querySelectorAll(".btn-deep").forEach(b => {
-        b.disabled = !enabled;
-        if (enabled) b.removeAttribute("title");
+// One session per scanned target. Reports are kept so switching between
+// ports is instant, and requests run one at a time in the order asked.
+function newDeepSession() {
+    return { ready: false, failed: false, queue: [], running: null, source: null, step: "", selected: null, results: new Map() };
+}
+
+let deep = newDeepSession();
+
+function resetDeep() {
+    if (deep.source) deep.source.close();
+    deep = newDeepSession();
+}
+
+function portsCard() {
+    return `
+        <div class="card-enterprise card-wide ports-card" id="ports-card">
+            <div class="card-header ports-header">
+                <div class="card-title-group">
+                    <i data-lucide="radar"></i>
+                    <h3>Exposed Ports</h3>
+                    <span class="ports-count" id="ports-count" role="status">Scanning...</span>
+                </div>
+                <button type="button" class="btn-deep" id="deep-all" hidden>
+                    <i data-lucide="layers"></i> Analyze all
+                </button>
+            </div>
+            <div class="card-body">
+                <div id="ports-progress"></div>
+                <div id="ports-grid" class="ports-grid"></div>
+                <div id="deep-panel" class="deep-panel" hidden></div>
+                <div id="ports-ignored"></div>
+            </div>
+        </div>
+    `;
+}
+
+function portTile(p) {
+    return `
+        <div class="port-tile" id="port-${esc(p.port)}" data-port="${esc(p.port)}">
+            <div class="port-top">
+                <span class="port-big">${esc(p.port)}</span>
+                <span class="port-live"><span class="status-dot"></span>Online</span>
+            </div>
+            <div class="port-main">
+            <span class="port-service">${esc(p.service || "Unknown service")}</span>
+            ${p.version ? `<span class="port-version">${esc(p.version)}</span>` : ""}
+            ${p.note ? `<span class="port-note">${esc(p.note)}</span>` : ""}
+            ${p.risk ? `<span class="port-note">${esc(p.risk)}</span>` : ""}
+            </div>
+            <div class="port-result"></div>
+            <button type="button" class="btn-port" data-port="${esc(p.port)}" aria-controls="deep-panel">
+                <i data-lucide="scan-search"></i><span>Deep analysis</span>
+            </button>
+        </div>
+    `;
+}
+
+function updatePortCount() {
+    const el = document.getElementById("ports-count");
+    if (!el) return;
+    const n = document.querySelectorAll(".port-tile").length;
+    const found = `${n} service${n === 1 ? "" : "s"} online`;
+    el.textContent = deep.failed && !n ? "Scan failed" : deep.ready ? found : (n ? `${found}, still scanning...` : "Scanning...");
+    // The server accepts 10 analyses per minute.
+    document.getElementById("deep-all").hidden = !(deep.ready && n > 1 && n <= 10 && deep.results.size < n);
+}
+
+function severityPills(findings) {
+    const pills = SEVERITIES
+        .map(s => [s, findings.filter(f => f.severity === s).length])
+        .filter(([, n]) => n)
+        .map(([s, n]) => `<span class="pill sev-${s}">${n} ${s}</span>`).join("");
+    return pills || `<span class="pill pill-ok">Nothing to fix</span>`;
+}
+
+function paintTiles() {
+    document.querySelectorAll(".port-tile").forEach(tile => {
+        const port = tile.dataset.port;
+        const result = deep.results.get(port);
+        const running = deep.running === port;
+        const label = running ? "Analyzing..."
+            : deep.queue.includes(port) ? (deep.ready ? "Queued" : "Starts after the scan")
+            : result ? (result.error ? "Try again" : "View report")
+            : "Deep analysis";
+        tile.classList.toggle("is-selected", deep.selected === port);
+        tile.classList.toggle("is-running", running);
+        tile.classList.toggle("is-done", Boolean(result && !result.error));
+        tile.querySelector(".btn-port span").textContent = label;
+        tile.querySelector(".port-result").innerHTML = result && !result.error ? severityPills(result.report.findings) : "";
     });
+    updatePortCount();
 }
 
-function closeDeep() {
-    if (deepSource) deepSource.close();
-    deepSource = null;
+function paintPanel() {
+    const panel = document.getElementById("deep-panel");
+    const port = deep.selected;
+    if (!panel || !port) return;
+    const result = deep.results.get(port);
+    let html;
+    if (result) {
+        html = result.error ? errorHtml(result.error) : renderDeep(result.report);
+    } else {
+        const step = deep.running === port ? deep.step
+            : deep.ready ? "Waiting for the previous analysis..." : "Waiting for the port scan to finish...";
+        html = `
+            <p class="deep-step" role="status">${esc(step)}</p>
+            <div class="skeleton-line"></div>
+            <div class="skeleton-line short"></div>
+        `;
+    }
+    panel.hidden = false;
+    panel.innerHTML = `<h3 class="deep-title">Port ${esc(port)}</h3>${html}`;
 }
 
-function deepAnalysis(port) {
-    closeDeep();
-    setDeepButtons(false);
+function selectPort(port) {
+    deep.selected = port;
+    const result = deep.results.get(port);
+    if (result?.error) deep.results.delete(port); // retry
+    enqueueDeep([port]);
+    paintPanel();
+    document.getElementById("deep-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
 
-    document.getElementById("deep-card")?.remove();
-    document.getElementById("results").insertAdjacentHTML("beforeend",
-        createSkeletonCard(`Deep analysis: port ${esc(port)}`, "deep-card", "scan-search"));
-    const card = document.getElementById("deep-card");
-    card.classList.add("card-wide");
-    const body = document.getElementById("deep-card-body");
-    body.insertAdjacentHTML("afterbegin", `<p class="deep-step" role="status">Starting...</p>`);
-    if (typeof lucide !== "undefined") lucide.createIcons();
-    card.scrollIntoView({ behavior: "smooth", block: "start" });
+function analyzeAll() {
+    const ports = [...document.querySelectorAll(".port-tile")].map(t => t.dataset.port);
+    if (!deep.selected) deep.selected = ports[0];
+    enqueueDeep(ports);
+    paintPanel();
+}
 
+function enqueueDeep(ports) {
+    ports.forEach(p => {
+        if (!deep.results.has(p) && deep.running !== p && !deep.queue.includes(p)) deep.queue.push(p);
+    });
+    pumpDeep();
+}
+
+function pumpDeep() {
+    if (deep.ready && !deep.running && deep.queue.length) {
+        deep.running = deep.queue.shift();
+        deep.step = "Starting...";
+        runDeep(deep, deep.running, 0);
+    }
+    paintTiles();
+}
+
+function runDeep(session, port, attempt) {
     const source = new EventSource(`/api/deep-scan?target=${encodeURIComponent(currentTarget)}&port=${encodeURIComponent(port)}`);
-    deepSource = source;
+    session.source = source;
     let finished = false;
-    const finish = (html) => {
+    const finish = (result) => {
         if (finished) return;
         finished = true;
         source.close();
-        if (deepSource === source) deepSource = null;
-        body.innerHTML = html;
-        setDeepButtons(true);
+        if (session !== deep) return; // another target was scanned meanwhile
+        // The previous scan may take a moment to be released on the server.
+        if (result.error && result.error.includes("already running") && attempt < 5) {
+            setTimeout(() => { if (session === deep) runDeep(session, port, attempt + 1); }, 600);
+            return;
+        }
+        session.results.set(port, result);
+        session.running = null;
+        session.source = null;
+        if (session.selected === port) paintPanel();
+        pumpDeep();
     };
 
     source.addEventListener("step", (e) => {
-        const el = body.querySelector(".deep-step");
+        if (session !== deep) return;
+        session.step = e.data;
+        const el = session.selected === port && document.querySelector("#deep-panel .deep-step");
         if (el) el.textContent = e.data;
     });
-    source.addEventListener("report", (e) => finish(renderDeep(JSON.parse(e.data))));
-    source.addEventListener("scan-error", (e) => finish(errorHtml(e.data || "Analysis failed")));
-    source.onerror = () => finish(errorHtml("Connection lost, try again"));
+    source.addEventListener("report", (e) => finish({ report: JSON.parse(e.data) }));
+    source.addEventListener("scan-error", (e) => finish({ error: e.data || "Analysis failed" }));
+    source.onerror = () => finish({ error: "Connection lost, try again" });
 }
 
 const SEVERITIES = ["critical", "high", "medium", "low"];
@@ -484,6 +603,7 @@ function renderDeep(r) {
     const overview = [
         row("Service", r.service || "Unknown"),
         r.banner ? row("Version", r.banner) : "",
+        r.greeting ? row("Greeting", r.greeting) : "",
         r.status ? row("HTTP status", r.status) : "",
         r.redirect ? row("Redirects to", r.redirect) : "",
         r.title ? row("Title", r.title) : ""
@@ -497,10 +617,14 @@ function renderDeep(r) {
     }).join("");
 
     const sections = [`<section><h4>Service</h4>${overview}</section>`];
+    if (r.checks?.length) {
+        sections.push(`<section><h4>Login and encryption</h4>${r.checks.map(c => checkRow(c.name, c.ok, c.text)).join("")}</section>`);
+    }
     if (r.cert) {
         const names = r.cert.names || [];
         sections.push(`<section><h4>Certificate</h4>${
             checkRow("Trusted", r.cert.trusted, r.cert.trusted ? "Yes" : "No") +
+            (r.cert.problem ? row("Problem", r.cert.problem) : "") +
             row("Issuer", r.cert.issuer) +
             row("Expires", `${r.cert.not_after} (${r.cert.days_left} days)`) +
             row("Key", r.cert.key) +
@@ -525,14 +649,10 @@ function renderFindings(findings) {
     if (!findings.length) {
         return `<p class="deep-ok">Nothing to fix was found in these checks.</p>`;
     }
-    const counts = SEVERITIES
-        .map(s => [s, findings.filter(f => f.severity === s).length])
-        .filter(([, n]) => n)
-        .map(([s, n]) => `<span class="pill sev-${s}">${n} ${s}</span>`).join("");
     return `
         <div class="findings-head">
             <h4>What to fix</h4>
-            <div class="deep-counts">${counts}</div>
+            <div class="deep-counts">${severityPills(findings)}</div>
             <button type="button" class="btn-deep" id="copy-report">Copy report</button>
         </div>
         <ul class="findings">${findings.map(f => `
@@ -627,10 +747,11 @@ function renderCVE(c) {
 }
 
 document.getElementById("results").addEventListener("click", (e) => {
-    const btn = e.target.closest(".btn-deep");
-    if (!btn || btn.disabled) return;
+    const btn = e.target.closest("button");
+    if (!btn) return;
     if (btn.id === "copy-report") copyReport(btn);
-    else deepAnalysis(btn.dataset.port);
+    else if (btn.id === "deep-all") analyzeAll();
+    else if (btn.classList.contains("btn-port")) selectPort(btn.dataset.port);
 });
 
 // No inline scripts or handlers in the HTML: the CSP blocks them.
