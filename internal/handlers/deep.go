@@ -233,9 +233,36 @@ func deepScan(ctx context.Context, t *Target, port int, full bool, step func(str
 			r.Service, scheme = "https", "https"
 		case strings.HasPrefix(s.Name, "http"):
 			scheme = "http"
-		case s.Tunnel == "ssl":
+		case s.Tunnel == "ssl" && mailProto(s.Name) == "":
 			r.Service += " (TLS)"
 			scheme = "tls"
+		case mailProto(s.Name) != "":
+			step("Checking mail encryption...")
+			mail, err := probeMail(ctx, t, port, mailProto(s.Name), s.Tunnel == "ssl")
+			if err != nil {
+				log.Printf("deep mail %s:%d: %v", t.Host, port, err)
+				break
+			}
+			if mail.Greeting != "" {
+				r.Greeting = mail.Greeting
+			}
+			r.Checks = mail.checks()
+			add(mail.findings()...)
+			if mail.Implicit {
+				scheme = "tls" // inspect the certificate and TLS versions
+			}
+		case s.Name == "redis":
+			step("Checking Redis authentication...")
+			rd, err := probeRedis(ctx, t, port)
+			if err != nil {
+				log.Printf("deep redis %s:%d: %v", t.Host, port, err)
+				break
+			}
+			r.Checks = rd.checks()
+			add(rd.findings()...)
+			if rd.Version != "" && len(products) == 0 {
+				products = addProduct(products, Product{Vendor: "redis", Name: "redis", Version: rd.Version})
+			}
 		case s.Name == "ftp":
 			step("Checking FTP logins and encryption...")
 			var err error

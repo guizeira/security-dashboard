@@ -43,7 +43,7 @@ const I18n = (() => {
         "From the open port to what needs fixing.": "Da porta aberta ao que precisa ser corrigido.",
         "Click “Deep analysis” on a port and get a list in order of severity, each item with its fix.": "Clique em “Análise profunda” em uma porta e receba uma lista por ordem de gravidade, cada item com a correção.",
         "What was observed is kept apart from what was only inferred from the version.": "O que foi observado fica separado do que só foi deduzido pela versão.",
-        "FTP, SSH, HTTP and TLS get checks of their own.": "FTP, SSH, HTTP e TLS têm verificações próprias.",
+        "FTP, SSH, mail, Redis, HTTP and TLS get checks of their own.": "FTP, SSH, e-mail, Redis, HTTP e TLS têm verificações próprias.",
         "Copy the report and send it to whoever will fix it.": "Copie o relatório e mande para quem vai corrigir.",
         "Why not just use a port scanner?": "Por que não usar só um scanner de portas?",
         "Simple port scanner": "Scanner de portas simples",
@@ -199,6 +199,8 @@ const I18n = (() => {
         // Deep analysis: steps
         "Detecting service and version...": "Detectando serviço e versão...",
         "Checking FTP logins and encryption...": "Verificando logins e criptografia do FTP...",
+        "Checking mail encryption...": "Verificando a criptografia do e-mail...",
+        "Checking Redis authentication...": "Verificando a autenticação do Redis...",
         "Reading SSH algorithms...": "Lendo os algoritmos do SSH...",
         "Inspecting HTTP response...": "Inspecionando a resposta HTTP...",
         "Testing TLS versions, ciphers and certificate...": "Testando versões de TLS, cifras e certificado...",
@@ -325,6 +327,27 @@ const I18n = (() => {
         "SITE CPFR and CPTO are listed before login.": "SITE CPFR e CPTO aparecem antes do login.",
         "In versions up to 1.3.5 they let anyone copy files on the server (CVE-2015-3306); later versions had related flaws.": "Até a versão 1.3.5, eles permitem que qualquer pessoa copie arquivos no servidor (CVE-2015-3306); versões seguintes tiveram falhas parecidas.",
         "Unload mod_copy if it is not used, and update ProFTPD.": "Desative o mod_copy se não for usado e atualize o ProFTPD.",
+
+        // Mail (SMTP/IMAP/POP3)
+        "Encryption": "Criptografia",
+        "Login without encryption": "Login sem criptografia",
+        "Always on": "Sempre ativa",
+        "Offered before encryption": "Oferecido antes da criptografia",
+        "Only after encryption": "Apenas após a criptografia",
+        "SMTP service without encryption": "Serviço SMTP sem criptografia",
+        "IMAP service without encryption": "Serviço IMAP sem criptografia",
+        "POP3 service without encryption": "Serviço POP3 sem criptografia",
+        "The server offers no TLS, so messages and passwords cross the network in clear text.": "O servidor não oferece TLS, então mensagens e senhas passam pela rede em texto claro.",
+        "Enable STARTTLS, or use the implicit-TLS port (SMTP 465, IMAP 993, POP3 995), and refuse login without it.": "Ative o STARTTLS, ou use a porta com TLS direto (SMTP 465, IMAP 993, POP3 995), e recuse login sem ele.",
+        "Login offered before encryption": "Login oferecido antes da criptografia",
+        "A login is advertised before STARTTLS runs, so a client that does not upgrade sends its password in clear text.": "O login é anunciado antes do STARTTLS, então um cliente que não ativa a criptografia envia a senha em texto claro.",
+        "Advertise authentication only after STARTTLS, and require encryption for login.": "Anuncie a autenticação só depois do STARTTLS e exija criptografia para o login.",
+
+        // Redis
+        "Authentication": "Autenticação",
+        "Redis reachable without authentication": "Redis acessível sem autenticação",
+        "The datastore answered a command with no password, so anyone who reaches this port can read, change or delete every key, and often run commands on the host.": "O banco respondeu a um comando sem senha, então qualquer um que alcance esta porta pode ler, alterar ou apagar todas as chaves e, muitas vezes, executar comandos no servidor.",
+        "Set requirepass (or ACLs), keep protected-mode on, and allow only trusted addresses by firewall.": "Defina requirepass (ou ACLs), mantenha o protected-mode ativo e libere apenas endereços confiáveis no firewall.",
 
         // Software
         "Upgrade to a supported release.": "Atualize para uma versão com suporte.",
