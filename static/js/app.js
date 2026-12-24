@@ -12,8 +12,29 @@ function esc(value) {
         .replace(/'/g, "&#39;");
 }
 
+const { tr } = I18n;
+
+// Attribute and translated text for one of our own strings. Values that come
+// from the target are never translated.
+function tt(text) {
+    return `data-i18n="${esc(text)}">${esc(tr(text))}`;
+}
+
+function tip(text) {
+    return `data-i18n-title="${esc(text)}" title="${esc(tr(text))}"`;
+}
+
+function setText(el, text) {
+    el.dataset.i18n = text;
+    el.textContent = tr(text);
+}
+
+function icon(name) {
+    return `<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#${name}"/></svg>`;
+}
+
 function errorHtml(message) {
-    return `<span class="data-value status-danger">${esc(message)}</span>`;
+    return `<span class="data-value status-danger" ${tt(message)}</span>`;
 }
 
 // fetch wrapper: parses JSON and turns API errors into exceptions.
@@ -52,8 +73,8 @@ function createSkeletonCard(title, idPrefix, iconName) {
         <div class="card-enterprise" id="${idPrefix}">
             <div class="card-header">
                 <div class="card-title-group">
-                    <i data-lucide="${iconName}"></i>
-                    <h3>${title}</h3>
+                    ${icon(iconName)}
+                    <h3 ${tt(title)}</h3>
                 </div>
             </div>
             <div id="${idPrefix}-body" class="card-body">
@@ -76,7 +97,7 @@ function initRealProgress(target, elementId) {
                 <div id="progress-bar-${elementId}" class="progress-bar"></div>
             </div>
             <div class="progress-meta">
-                <span class="progress-text" id="progress-text-${elementId}">Initializing scan...</span>
+                <span class="progress-text" id="progress-text-${elementId}" ${tt("Initializing scan...")}</span>
                 <span class="progress-percent" id="progress-percent-${elementId}">0%</span>
             </div>
         </div>
@@ -100,7 +121,7 @@ function initRealProgress(target, elementId) {
             const increment = Math.random() * 1.5;
             const nextVal = Math.min(currentPercent + increment, 92);
             updateUI(nextVal);
-            if (text) text.innerText = "Deep scanning infrastructure...";
+            if (text) setText(text, "Scanning ports...");
         } else {
             clearInterval(fakeProgressInterval);
         }
@@ -130,7 +151,7 @@ function initRealProgress(target, elementId) {
     eventSource.addEventListener("done", () => {
         clearInterval(fakeProgressInterval);
         updateUI(100);
-        if (text) text.innerText = "Scan completed";
+        if (text) setText(text, "Scan completed");
         eventSource.close();
     });
 
@@ -151,7 +172,10 @@ async function lookup() {
     let target = normalizeTarget(input.value.trim());
     const resultsDiv = document.getElementById("results");
 
-    if (!target) return;
+    if (!target) {
+        input.focus();
+        return;
+    }
 
     resetDeep();
     if (activeEventSource) {
@@ -160,13 +184,14 @@ async function lookup() {
     }
 
     input.value = target;
+    showResults();
     currentTarget = target;
 
     if (!isValidTarget(target)) {
         resultsDiv.innerHTML = `
             <div class="card-enterprise">
                 <div class="card-body">
-                    <span class="data-value status-danger">Invalid domain or IP</span>
+                    ${errorHtml("Invalid domain or IP")}
                 </div>
             </div>
         `;
@@ -183,7 +208,6 @@ async function lookup() {
         ${createSkeletonCard("SSL Certificate", "ssl-card", "shield-check")}
     `;
 
-    if (typeof lucide !== "undefined") lucide.createIcons();
 
     activeEventSource = initRealProgress(target, "ports-progress");
     const portsGrid = document.getElementById("ports-grid");
@@ -195,7 +219,6 @@ async function lookup() {
         const next = [...portsGrid.children].find(el => Number(el.dataset.port) > Number(port.port));
         if (next) next.insertAdjacentHTML("beforebegin", portTile(port));
         else portsGrid.insertAdjacentHTML("beforeend", portTile(port));
-        if (typeof lucide !== "undefined") lucide.createIcons();
         updatePortCount();
     });
 
@@ -210,8 +233,8 @@ async function lookup() {
             : "These ports accept the connection and close it without answering, usually a firewall or proxy.";
         document.getElementById("ports-ignored").innerHTML = `
             <details class="port-ignored">
-                <summary>${list.length} port${list.length > 1 ? "s" : ""} ignored: no live service</summary>
-                <p>${esc(why)}</p>
+                <summary ${tt(`${list.length} port${list.length > 1 ? "s" : ""} ignored: no live service`)}</summary>
+                <p ${tt(why)}</p>
                 <p class="port-version">${esc(list.join(", "))}</p>
             </details>
         `;
@@ -224,7 +247,7 @@ async function lookup() {
         if (completed) {
             document.getElementById("ports-progress").hidden = true;
             if (!portsGrid.children.length) {
-                portsGrid.innerHTML = `<p class="ports-empty">No online services detected on the ports checked.</p>`;
+                portsGrid.innerHTML = `<p class="ports-empty" ${tt("No online services detected on the ports checked.")}</p>`;
             }
         }
         deep.ready = true;
@@ -253,33 +276,12 @@ async function lookup() {
                 asNumber = match ? match[0] : data.as;
             }
 
-            whoisBody.innerHTML = `
-                <div class="data-row">
-                    <span class="data-label">Organization</span>
-                    <span class="data-value">${esc(data.owner || "Unknown")}</span>
-                </div>
-                <div class="data-row">
-                    <span class="data-label">AS Number</span>
-                    <span class="data-value">${esc(asNumber)}</span>
-                </div>
-                <div class="data-row">
-                    <span class="data-label">Country</span>
-                    <span class="data-value">${esc(data.country || "Unknown")}</span>
-                </div>
-            `;
+            whoisBody.innerHTML =
+                valueOr("Organization", data.owner) + row("AS Number", asNumber) + valueOr("Country", data.country);
         }
         const locBody = document.getElementById("loc-card-body");
         if (locBody) {
-            locBody.innerHTML = `
-                <div class="data-row">
-                    <span class="data-label">City</span>
-                    <span class="data-value">${esc(data.city || "Unknown")}</span>
-                </div>
-                <div class="data-row">
-                    <span class="data-label">Region</span>
-                    <span class="data-value">${esc(data.region || "Unknown")}</span>
-                </div>
-            `;
+            locBody.innerHTML = valueOr("City", data.city) + valueOr("Region", data.region);
         }
     })
     .catch(err => {
@@ -295,22 +297,13 @@ async function lookup() {
     .then(data => {
         const dnsBody = document.getElementById("dns-card-body");
         if (dnsBody) {
-            dnsBody.innerHTML = (data.ips || []).map(ip => `
-                <div class="data-row">
-                    <span class="data-label">${ip.includes(":") ? "AAAA" : "A"} Record</span>
-                    <span class="data-value">${esc(ip)}</span>
-                </div>
-            `).join("") || '<span class="data-value">None</span>';
+            dnsBody.innerHTML = (data.ips || []).map(ip => row(ip.includes(":") ? "AAAA Record" : "A Record", ip)).join("")
+                || ownRow("A Record", "None");
             dnsBody.insertAdjacentHTML("beforeend", (data.ns || []).map(ns => row("NS", ns)).join(""));
         }
         const mxBody = document.getElementById("mx-card-body");
         if (mxBody) {
-            mxBody.innerHTML = (data.mx || []).map(mx => `
-                <div class="data-row">
-                    <span class="data-label">MX</span>
-                    <span class="data-value">${esc(mx)}</span>
-                </div>
-            `).join("") || row("MX", "None");
+            mxBody.innerHTML = (data.mx || []).map(mx => row("MX", mx)).join("") || ownRow("MX", "None");
             if (/[a-z]/.test(target)) {
                 const policy = /;\s*p=(\w+)/i.exec(data.dmarc || "");
                 mxBody.insertAdjacentHTML("beforeend",
@@ -331,27 +324,14 @@ async function lookup() {
         const container = document.getElementById("ssl-card-body");
         if (!container) return;
         if (!data.active) {
-            container.innerHTML = `<span class="data-value status-danger">SSL not detected</span>`;
+            container.innerHTML = errorHtml("SSL not detected");
             return;
         }
-        container.innerHTML = `
-            <div class="data-row">
-                <span class="data-label">Issuer</span>
-                <span class="data-value">${esc(data.issuer || "Unknown")}</span>
-            </div>
-            <div class="data-row">
-                <span class="data-label">Expiration</span>
-                <span class="data-value${data.days_left < 15 ? " status-danger" : ""}">${esc(data.days_left)} days</span>
-            </div>
-            <div class="data-row">
-                <span class="data-label">Protocol</span>
-                <span class="data-value">${esc(data.tls || "Unknown")}</span>
-            </div>
-            <div class="data-row">
-                <span class="data-label">Trusted</span>
-                <span class="data-value${data.valid ? "" : " status-danger"}">${data.valid ? "Yes" : "No (self-signed, expired or name mismatch)"}</span>
-            </div>
-        `;
+        container.innerHTML =
+            valueOr("Issuer", data.issuer) +
+            (data.days_left < 15 ? checkRow("Expiration", false, `${data.days_left} days`) : ownRow("Expiration", `${data.days_left} days`)) +
+            valueOr("Protocol", data.tls) +
+            checkRow("Trusted", data.valid, data.valid ? "Yes" : "No (self-signed, expired or name mismatch)");
     })
     .catch(err => {
         const el = document.getElementById("ssl-card-body");
@@ -363,22 +343,31 @@ async function lookup() {
 // SHARED ROWS
 // ======================================================
 
-function row(label, value) {
+function dataRow(label, valueHtml) {
     return `
         <div class="data-row">
-            <span class="data-label">${esc(label)}</span>
-            <span class="data-value">${esc(value)}</span>
+            <span class="data-label" ${tt(label)}</span>
+            ${valueHtml}
         </div>
     `;
 }
 
+// Value reported by the target or a lookup service.
+function row(label, value) {
+    return dataRow(label, `<span class="data-value">${esc(value)}</span>`);
+}
+
+// Value written by us, translated.
+function ownRow(label, text) {
+    return dataRow(label, `<span class="data-value" ${tt(text)}</span>`);
+}
+
+function valueOr(label, value) {
+    return value ? row(label, value) : ownRow(label, "Unknown");
+}
+
 function checkRow(label, ok, text) {
-    return `
-        <div class="data-row">
-            <span class="data-label">${esc(label)}</span>
-            <span class="pill ${ok ? "pill-ok" : "pill-bad"}">${esc(text)}</span>
-        </div>
-    `;
+    return dataRow(label, `<span class="pill ${ok ? "pill-ok" : "pill-bad"}" ${tt(text)}</span>`);
 }
 
 function headerRows(headers) {
@@ -395,7 +384,7 @@ function loadHTTP(target) {
         const el = document.getElementById("http-card-body");
         if (!el) return;
         if (!data.active) {
-            el.innerHTML = `<span class="data-value">No web server answered</span>`;
+            el.innerHTML = `<span class="data-value" ${tt("No web server answered")}</span>`;
             return;
         }
         el.innerHTML =
@@ -435,12 +424,12 @@ function portsCard() {
         <div class="card-enterprise card-wide ports-card" id="ports-card">
             <div class="card-header ports-header">
                 <div class="card-title-group">
-                    <i data-lucide="radar"></i>
-                    <h3>Exposed Ports</h3>
-                    <span class="ports-count" id="ports-count" role="status">Scanning...</span>
+                    ${icon("radar")}
+                    <h3 ${tt("Exposed Ports")}</h3>
+                    <span class="ports-count" id="ports-count" role="status" ${tt("Scanning...")}</span>
                 </div>
                 <button type="button" class="btn-deep" id="deep-all" hidden>
-                    <i data-lucide="layers"></i> Analyze all
+                    ${icon("layers")} <span ${tt("Analyze all")}</span>
                 </button>
             </div>
             <div class="card-body">
@@ -458,17 +447,17 @@ function portTile(p) {
         <div class="port-tile" id="port-${esc(p.port)}" data-port="${esc(p.port)}">
             <div class="port-top">
                 <span class="port-big">${esc(p.port)}</span>
-                <span class="port-live"><span class="status-dot"></span>Online</span>
+                <span class="port-live"><span class="status-dot"></span><span ${tt("Online")}</span></span>
             </div>
             <div class="port-main">
-            <span class="port-service">${esc(p.service || "Unknown service")}</span>
+            ${p.service ? `<span class="port-service">${esc(p.service)}</span>` : `<span class="port-service" ${tt("Unknown service")}</span>`}
             ${p.version ? `<span class="port-version">${esc(p.version)}</span>` : ""}
-            ${p.note ? `<span class="port-note">${esc(p.note)}</span>` : ""}
-            ${p.risk ? `<span class="port-note">${esc(p.risk)}</span>` : ""}
+            ${p.note ? `<span class="port-note" ${tt(p.note)}</span>` : ""}
+            ${p.risk ? `<span class="port-note" ${tt(p.risk)}</span>` : ""}
             </div>
             <div class="port-result"></div>
             <button type="button" class="btn-port" data-port="${esc(p.port)}" aria-controls="deep-panel">
-                <i data-lucide="scan-search"></i><span>Deep analysis</span>
+                ${icon("scan-search")}<span ${tt("Deep analysis")}</span>
             </button>
         </div>
     `;
@@ -479,7 +468,7 @@ function updatePortCount() {
     if (!el) return;
     const n = document.querySelectorAll(".port-tile").length;
     const found = `${n} service${n === 1 ? "" : "s"} online`;
-    el.textContent = deep.failed && !n ? "Scan failed" : deep.ready ? found : (n ? `${found}, still scanning...` : "Scanning...");
+    setText(el, deep.failed && !n ? "Scan failed" : deep.ready ? found : (n ? `${found}, still scanning...` : "Scanning..."));
     // The server accepts 10 analyses per minute.
     document.getElementById("deep-all").hidden = !(deep.ready && n > 1 && n <= 10 && deep.results.size < n);
 }
@@ -488,8 +477,8 @@ function severityPills(findings) {
     const pills = SEVERITIES
         .map(s => [s, findings.filter(f => f.severity === s).length])
         .filter(([, n]) => n)
-        .map(([s, n]) => `<span class="pill sev-${s}">${n} ${s}</span>`).join("");
-    return pills || `<span class="pill pill-ok">Nothing to fix</span>`;
+        .map(([s, n]) => `<span class="pill sev-${s}" ${tt(`${n} ${s}`)}</span>`).join("");
+    return pills || `<span class="pill pill-ok" ${tt("Nothing to fix")}</span>`;
 }
 
 function paintTiles() {
@@ -504,7 +493,7 @@ function paintTiles() {
         tile.classList.toggle("is-selected", deep.selected === port);
         tile.classList.toggle("is-running", running);
         tile.classList.toggle("is-done", Boolean(result && !result.error));
-        tile.querySelector(".btn-port span").textContent = label;
+        setText(tile.querySelector(".btn-port span"), label);
         tile.querySelector(".port-result").innerHTML = result && !result.error ? severityPills(result.report.findings) : "";
     });
     updatePortCount();
@@ -522,13 +511,13 @@ function paintPanel() {
         const step = deep.running === port ? deep.step
             : deep.ready ? "Waiting for the previous analysis..." : "Waiting for the port scan to finish...";
         html = `
-            <p class="deep-step" role="status">${esc(step)}</p>
+            <p class="deep-step" role="status" ${tt(step)}</p>
             <div class="skeleton-line"></div>
             <div class="skeleton-line short"></div>
         `;
     }
     panel.hidden = false;
-    panel.innerHTML = `<h3 class="deep-title">Port ${esc(port)}</h3>${html}`;
+    panel.innerHTML = `<h3 class="deep-title" ${tt(`Port ${port}`)}</h3>${html}`;
 }
 
 function selectPort(port) {
@@ -588,7 +577,7 @@ function runDeep(session, port, attempt) {
         if (session !== deep) return;
         session.step = e.data;
         const el = session.selected === port && document.querySelector("#deep-panel .deep-step");
-        if (el) el.textContent = e.data;
+        if (el) setText(el, e.data);
     });
     source.addEventListener("report", (e) => finish({ report: JSON.parse(e.data) }));
     source.addEventListener("scan-error", (e) => finish({ error: e.data || "Analysis failed" }));
@@ -601,7 +590,7 @@ let deepReport = null;
 function renderDeep(r) {
     deepReport = r;
     const overview = [
-        row("Service", r.service || "Unknown"),
+        valueOr("Service", r.service),
         r.banner ? row("Version", r.banner) : "",
         r.greeting ? row("Greeting", r.greeting) : "",
         r.status ? row("HTTP status", r.status) : "",
@@ -616,53 +605,53 @@ function renderDeep(r) {
         return checkRow(v.name, ok || optional, v.enabled ? (v.legacy ? "Enabled (insecure)" : "Enabled") : "Disabled");
     }).join("");
 
-    const sections = [`<section><h4>Service</h4>${overview}</section>`];
+    const sections = [`<section><h4 ${tt("Service")}</h4>${overview}</section>`];
     if (r.checks?.length) {
-        sections.push(`<section><h4>Login and encryption</h4>${r.checks.map(c => checkRow(c.name, c.ok, c.text)).join("")}</section>`);
+        sections.push(`<section><h4 ${tt("Login and encryption")}</h4>${r.checks.map(c => checkRow(c.name, c.ok, c.text)).join("")}</section>`);
     }
     if (r.cert) {
         const names = r.cert.names || [];
-        sections.push(`<section><h4>Certificate</h4>${
+        sections.push(`<section><h4 ${tt("Certificate")}</h4>${
             checkRow("Trusted", r.cert.trusted, r.cert.trusted ? "Yes" : "No") +
-            (r.cert.problem ? row("Problem", r.cert.problem) : "") +
+            (r.cert.problem ? ownRow("Problem", r.cert.problem) : "") +
             row("Issuer", r.cert.issuer) +
-            row("Expires", `${r.cert.not_after} (${r.cert.days_left} days)`) +
+            ownRow("Expires", `${r.cert.not_after} (${r.cert.days_left} days)`) +
             row("Key", r.cert.key) +
             (names.length ? row("Covers", names.join(", ")) : "")
         }</section>`);
     }
-    if (tls) sections.push(`<section><h4>TLS versions</h4>${tls}</section>`);
-    if (r.headers) sections.push(`<section><h4>Security headers</h4>${headerRows(r.headers)}</section>`);
+    if (tls) sections.push(`<section><h4 ${tt("TLS versions")}</h4>${tls}</section>`);
+    if (r.headers) sections.push(`<section><h4 ${tt("Security headers")}</h4>${headerRows(r.headers)}</section>`);
 
     return `
         ${renderFindings(r.findings)}
-        ${r.edge ? `<p class="deep-note">This port is behind Cloudflare: TLS results describe the edge, and the server software is only visible if the site discloses it.</p>` : ""}
+        ${r.edge ? `<p class="deep-note" ${tt("This port is behind Cloudflare: TLS results describe the edge, and the server software is only visible if the site discloses it.")}</p>` : ""}
         <div class="deep-grid">${sections.join("")}</div>
-        <h4>Software and known vulnerabilities</h4>
+        <h4 ${tt("Software and known vulnerabilities")}</h4>
         ${r.products.length
             ? r.products.map(renderProduct).join("")
-            : `<p class="deep-note">No exact software version is disclosed, so CVEs cannot be checked. This does not mean there are none.</p>`}
+            : `<p class="deep-note" ${tt("No exact software version is disclosed, so CVEs cannot be checked. This does not mean there are none.")}</p>`}
     `;
 }
 
 function renderFindings(findings) {
     if (!findings.length) {
-        return `<p class="deep-ok">Nothing to fix was found in these checks.</p>`;
+        return `<p class="deep-ok" ${tt("Nothing to fix was found in these checks.")}</p>`;
     }
     return `
         <div class="findings-head">
-            <h4>What to fix</h4>
+            <h4 ${tt("What to fix")}</h4>
             <div class="deep-counts">${severityPills(findings)}</div>
-            <button type="button" class="btn-deep" id="copy-report">Copy report</button>
+            <button type="button" class="btn-deep" id="copy-report" ${tt("Copy report")}</button>
         </div>
         <ul class="findings">${findings.map(f => `
             <li class="finding">
-                <span class="pill sev-${SEVERITIES.includes(f.severity) ? f.severity : "low"}">${esc(f.severity)}</span>
+                <span class="pill sev-${SEVERITIES.includes(f.severity) ? f.severity : "low"}" ${tt(f.severity)}</span>
                 <div>
-                    <strong>${esc(f.title)}</strong>
-                    ${f.confirmed ? "" : `<span class="pill" title="Inferred from the disclosed version, not tested">By version</span>`}
-                    <p>${esc(f.detail)}</p>
-                    <p class="finding-fix">${esc(f.fix)}</p>
+                    <strong ${tt(f.title)}</strong>
+                    ${f.confirmed ? "" : `<span class="pill" ${tip("Inferred from the disclosed version, not tested")} ${tt("By version")}</span>`}
+                    <p ${tt(f.detail)}</p>
+                    <p class="finding-fix" ${tt(f.fix)}</p>
                 </div>
             </li>`).join("")}
         </ul>
@@ -675,45 +664,46 @@ function productName(p) {
 
 function renderProduct(p) {
     const life = p.life
-        ? `<span class="pill ${p.life.eol ? "sev-high" : "pill-ok"}">${p.life.eol ? "End of life" : "Supported"}</span>` +
-          (p.life.latest && p.life.latest !== p.version ? `<span class="pill">Latest in branch: ${esc(p.life.latest)}</span>` : "")
+        ? `<span class="pill ${p.life.eol ? "sev-high" : "pill-ok"}" ${tt(p.life.eol ? "End of life" : "Supported")}</span>` +
+          (p.life.latest && p.life.latest !== p.version ? `<span class="pill" ${tt(`Latest in branch: ${p.life.latest}`)}</span>` : "")
         : "";
     const counts = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"]
         .filter(s => p.counts[s])
-        .map(s => `<span class="pill sev-${s.toLowerCase()}">${p.counts[s]} ${s.toLowerCase()}</span>`).join("");
+        .map(s => `<span class="pill sev-${s.toLowerCase()}" ${tt(`${p.counts[s]} ${s.toLowerCase()}`)}</span>`).join("");
     const head = `
-        <h5>${esc(productName(p))}${p.client ? ` <span class="pill">Browser library</span>` : ""}</h5>
+        <h5>${esc(productName(p))}${p.client ? ` <span class="pill" ${tt("Browser library")}</span>` : ""}</h5>
         <div class="deep-counts">${life}${counts}</div>
     `;
     if (p.error) return `<div class="deep-product">${head}${errorHtml(p.error)}</div>`;
     if (!p.total) {
-        return `<div class="deep-product">${head}<p class="deep-note">No CVE in NVD lists this version.</p></div>`;
+        return `<div class="deep-product">${head}<p class="deep-note" ${tt("No CVE in NVD lists this version.")}</p></div>`;
     }
     const top = p.cves.slice(0, 5), rest = p.cves.slice(5);
     return `
         <div class="deep-product">
             ${head}
-            <p class="deep-note">Potential matches by version, not confirmed by exploitation.${p.distro
-                ? " This is probably a Linux distribution package: fixes are often backported without changing the version, so check the distro advisory." : ""}</p>
+            <p class="deep-note" ${tt("Potential matches by version, not confirmed by exploitation." + (p.distro
+                ? " This is probably a Linux distribution package: fixes are often backported without changing the version, so check the distro advisory." : ""))}</p>
             <ul class="cve-list">${top.map(renderCVE).join("")}</ul>
             ${rest.length ? `
                 <details class="cve-more">
-                    <summary>Show ${rest.length} more</summary>
+                    <summary ${tt(`Show ${rest.length} more`)}</summary>
                     <ul class="cve-list">${rest.map(renderCVE).join("")}</ul>
-                    ${p.total > p.cves.length ? `<p class="deep-note">Showing ${p.cves.length} of ${p.total}.</p>` : ""}
+                    ${p.total > p.cves.length ? `<p class="deep-note" ${tt(`Showing ${p.cves.length} of ${p.total}.`)}</p>` : ""}
                 </details>` : ""}
         </div>
     `;
 }
 
 function reportText(r) {
-    const lines = [`# ${currentTarget} port ${r.port}`, "", `Service: ${r.service} ${r.banner}`.trim(), ""];
+    const lines = [`# ${currentTarget}: ${tr(`Port ${r.port}`)}`, "", `${tr("Service")}: ${r.service} ${r.banner}`.trim(), ""];
     r.findings.forEach(f => lines.push(
-        `- [${f.severity.toUpperCase()}] ${f.title}${f.confirmed ? "" : " (by version, not tested)"}`, `  ${f.detail}`, `  Fix: ${f.fix}`));
+        `- [${tr(f.severity).toUpperCase()}] ${tr(f.title)}${f.confirmed ? "" : ` (${tr("by version, not tested")})`}`,
+        `  ${tr(f.detail)}`, `  ${tr("Fix")}: ${tr(f.fix)}`));
     r.products.filter(p => p.total).forEach(p => {
         lines.push("", `## ${productName(p)}: ${p.total} CVEs`);
         p.cves.forEach(c => lines.push(
-            `- ${c.id} ${c.score || ""} ${c.severity}${c.kev ? " (exploited in the wild)" : ""}${c.fixed_in ? `, fixed in ${c.fixed_in}` : ""}`));
+            `- ${c.id} ${c.score || ""} ${tr(c.severity.toLowerCase())}${c.kev ? ` (${tr("exploited in the wild")})` : ""}${c.fixed_in ? `, ${tr(`Fixed in ${c.fixed_in}`).toLowerCase()}` : ""}`));
     });
     return lines.join("\n");
 }
@@ -721,11 +711,11 @@ function reportText(r) {
 async function copyReport(btn) {
     try {
         await navigator.clipboard.writeText(reportText(deepReport));
-        btn.textContent = "Copied";
+        setText(btn, "Copied");
     } catch (_) {
-        btn.textContent = "Copy failed";
+        setText(btn, "Copy failed");
     }
-    setTimeout(() => { btn.textContent = "Copy report"; }, 2000);
+    setTimeout(() => setText(btn, "Copy report"), 2000);
 }
 
 function renderCVE(c) {
@@ -734,14 +724,14 @@ function renderCVE(c) {
         <li class="cve-item">
             <div class="cve-head">
                 <a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(c.id)}" target="_blank" rel="noopener noreferrer">${esc(c.id)}</a>
-                <span class="pill sev-${sev}">${c.score ? `${esc(c.score.toFixed(1))} ` : ""}${esc(sev)}</span>
-                ${c.kev ? `<span class="pill sev-critical" title="CISA Known Exploited Vulnerabilities">Exploited in the wild</span>` : ""}
-                ${c.epss ? `<span class="pill" title="Probability of exploitation in the next 30 days">EPSS ${c.epss > 0.999 ? "&gt;99.9" : esc((c.epss * 100).toFixed(1))}%</span>` : ""}
-                ${c.fixed_in ? `<span class="pill pill-ok">Fixed in ${esc(c.fixed_in)}</span>` : ""}
-                ${c.conditional ? `<span class="pill" title="Only affects some platforms or configurations">Conditional</span>` : ""}
+                <span class="pill sev-${sev}" ${tt(`${c.score ? `${c.score.toFixed(1)} ` : ""}${sev}`)}</span>
+                ${c.kev ? `<span class="pill sev-critical" ${tip("CISA Known Exploited Vulnerabilities")} ${tt("Exploited in the wild")}</span>` : ""}
+                ${c.epss ? `<span class="pill" ${tip("Probability of exploitation in the next 30 days")}>EPSS ${c.epss > 0.999 ? "&gt;99.9" : esc((c.epss * 100).toFixed(1))}%</span>` : ""}
+                ${c.fixed_in ? `<span class="pill pill-ok" ${tt(`Fixed in ${c.fixed_in}`)}</span>` : ""}
+                ${c.conditional ? `<span class="pill" ${tip("Only affects some platforms or configurations")} ${tt("Conditional")}</span>` : ""}
                 <span class="cve-date">${esc(c.published)}</span>
             </div>
-            <p>${esc(c.summary)}</p>
+            <p lang="en">${esc(c.summary)}</p>
         </li>
     `;
 }
@@ -754,13 +744,35 @@ document.getElementById("results").addEventListener("click", (e) => {
     else if (btn.classList.contains("btn-port")) selectPort(btn.dataset.port);
 });
 
+// ======================================================
+// HOME AND RESULTS
+// ======================================================
+
+// The first scan adds a history entry, so Back returns to the home page
+// without losing the results.
+function setMode(mode) {
+    document.body.dataset.mode = mode;
+}
+
+function showResults() {
+    if (document.body.dataset.mode === "results") return;
+    setMode("results");
+    history.pushState({ results: true }, "", location.pathname);
+    window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+window.addEventListener("popstate", () => {
+    setMode(history.state?.results && currentTarget ? "results" : "home");
+});
+
 // No inline scripts or handlers in the HTML: the CSP blocks them.
-if (typeof lucide !== "undefined") lucide.createIcons();
+document.getElementById("searchForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    lookup();
+});
 
-document.getElementById("analyze").addEventListener("click", lookup);
-
-document.getElementById("target").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-        lookup();
-    }
+document.getElementById("closingBtn").addEventListener("click", (e) => {
+    e.preventDefault();
+    window.scrollTo({ top: 0 });
+    document.getElementById("target").focus({ preventScroll: true });
 });

@@ -1,40 +1,185 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Gfonseca Security</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="stylesheet" href="/static/css/style.css?v=330" />
-    <script src="/static/vendor/lucide-1.96.0.min.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>GFONSECA Security: see what your server shows the internet</title>
+  <meta name="description" content="Enter a domain or IP and see the ports that are really online, the known vulnerabilities and what to fix first. Free, no sign-up.">
+  <link rel="canonical" href="https://security.gfonseca.site/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://security.gfonseca.site/">
+  <meta property="og:title" content="GFONSECA Security">
+  <meta property="og:description" content="See the ports that are really online, the known vulnerabilities and what to fix first.">
+  <meta property="og:image" content="https://security.gfonseca.site/static/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect fill='%237c3aed' rx='8' width='32' height='32'/><path fill='none' stroke='white' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round' d='M16 6l8 3v6c0 5.5-3.5 9-8 11-4.5-2-8-5.5-8-11V9zM12.5 15.5l2.5 2.5 4.5-4.5'/></svg>">
+  <link rel="preload" href="/static/fonts/plus-jakarta-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/css/style.css?v=400">
+  <script src="/static/js/theme.js?v=400"></script>
 </head>
-<body>
+<body data-mode="home">
 
-    <header class="topbar">
-        <div class="brand">
-            <i data-lucide="shield"></i>
-            <h1>Gfonseca Security</h1>
-            <span class="version">v3.3</span>
+<header class="topbar on-brand">
+  <a class="brand" href="/" aria-label="GFONSECA Security">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8"/><path d="M16 6l8 3v6c0 5.5-3.5 9-8 11-4.5-2-8-5.5-8-11V9zM12.5 15.5l2.5 2.5 4.5-4.5"/></svg>
+    <span>GFONSECA <b>Security</b></span>
+  </a>
+  <nav class="site-nav" data-i18n-label aria-label="Sections">
+    <a href="#checks" data-i18n>What it checks</a>
+    <a href="#ports" data-i18n>Real ports</a>
+    <a href="#deep" data-i18n>Deep analysis</a>
+    <a href="#faq" data-i18n>Questions</a>
+  </nav>
+  <div class="prefs">
+    <div class="lang-switcher" role="group" data-i18n-label aria-label="Language">
+      <button type="button" class="lang-btn" data-lang="en">EN</button>
+      <button type="button" class="lang-btn" data-lang="pt">PT</button>
+    </div>
+    <button type="button" class="icon-btn" id="themeBtn" data-i18n-label aria-label="Switch between light and dark">
+      <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      <svg class="icon icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="hero on-brand">
+  <div class="hero-inner">
+    <div class="hero-text">
+      <h1 data-i18n>See what your server shows the internet.</h1>
+      <p class="hero-lead" data-i18n>Enter a domain or IP. You see the ports that are really online, the known vulnerabilities and what to fix first.</p>
+      <form class="search" id="searchForm" role="search">
+        <div class="input-wrapper">
+          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#search"/></svg>
+          <input type="text" id="target" data-i18n-label data-i18n-placeholder aria-label="Domain or IP" placeholder="Domain or IP" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="url">
         </div>
-        <div class="search" role="search">
-            <div class="input-wrapper">
-                <i data-lucide="search" class="search-icon"></i>
-                <input type="text" id="target" aria-label="Domain or IP" placeholder="Domain or IP" autocomplete="off" autocapitalize="none" spellcheck="false" autofocus />
-            </div>
-            <button type="button" id="analyze" class="btn-analyze">Analyze</button>
-        </div>
-    </header>
+        <button type="submit" class="btn btn--light" id="analyze" data-i18n>Analyze</button>
+      </form>
+      <ul class="hero-facts">
+        <li data-i18n>Free</li>
+        <li data-i18n>No sign-up</li>
+        <li data-i18n>Code on GitHub</li>
+      </ul>
+    </div>
+    <div class="sample" aria-hidden="true">
+      <div class="sample-port"><b>443</b><span>https</span><i class="pill pill-ok" data-i18n>Nothing to fix</i></div>
+      <div class="sample-port sample-port--on"><b>21</b><span>ftp</span><i class="pill sev-high" data-i18n>2 high</i></div>
+      <div class="sample-card">
+        <strong data-i18n>Passwords accepted in clear text</strong>
+        <span data-i18n>Replace FTP with SFTP, which runs over SSH on a single encrypted port.</span>
+      </div>
+      <p class="sample-tag" data-i18n>What to fix first</p>
+    </div>
+  </div>
+</div>
 
-    <main class="main-content">
-        <section id="results" class="results-grid">
-            <div class="empty-state">
-                <strong>No target analyzed</strong>
-                Enter a domain or IP to check ports, HTTP security, DNS, email, TLS and WHOIS.
-            </div>
-        </section>
-    </main>
+<main>
+<section id="results" class="results-grid" data-i18n-label aria-label="Results"></section>
 
-    <script src="/static/js/app.js?v=330"></script>
+<div class="landing">
+<section class="uses" id="checks">
+  <h2 data-i18n>What do you want to find out?</h2>
+  <p class="uses-lead" data-i18n>One search answers all of it.</p>
+  <ul class="uses-list">
+    <li>
+      <strong data-i18n>What is open on my server?</strong>
+      <span data-i18n>Ports that answer, with the service and version behind each one.</span>
+      <em data-i18n>Exposed ports</em>
+    </li>
+    <li>
+      <strong data-i18n>Is any version vulnerable?</strong>
+      <span data-i18n>Known CVEs, whether they are being exploited and which version fixes them.</span>
+      <em>CVEs</em>
+    </li>
+    <li>
+      <strong data-i18n>Is my site well configured?</strong>
+      <span data-i18n>HTTPS, certificate, TLS versions, cookies and security headers.</span>
+      <em data-i18n>Site and TLS</em>
+    </li>
+    <li>
+      <strong data-i18n>Can someone send email in my name?</strong>
+      <span data-i18n>SPF and DMARC, next to the DNS records of the domain.</span>
+      <em data-i18n>DNS and email</em>
+    </li>
+  </ul>
+</section>
+
+<div class="band band--warm">
+<section class="story" id="ports">
+  <div class="story-text">
+    <h2 data-i18n>Behind Cloudflare, every site seems to have 13 open ports. Here you see the real ones.</h2>
+    <p data-i18n>Cloudflare accepts connections on these ports even when nothing is behind them. Each one is tested with a real request before it goes on the list.</p>
+    <ul>
+      <li data-i18n>If the server answered, the port shows up as online.</li>
+      <li data-i18n>If only Cloudflare answered, it is left out and listed separately.</li>
+    </ul>
+  </div>
+  <div class="demo demo--ports" aria-hidden="true">
+    <span class="on">80</span><span class="on">443</span><span>2052</span><span>2053</span><span>2082</span><span>2083</span><span>2086</span><span>2087</span><span>2095</span><span>2096</span><span>8080</span><span>8443</span><span>8880</span>
+    <p><b data-i18n>2 services online</b> <span class="muted" data-i18n>11 ports ignored: no live service</span></p>
+  </div>
+</section>
+</div>
+
+<div class="band band--dark" data-theme="dark">
+<section class="story story--flip" id="deep">
+  <div class="story-text">
+    <h2 data-i18n>From the open port to what needs fixing.</h2>
+    <p data-i18n>Click “Deep analysis” on a port and get a list in order of severity, each item with its fix.</p>
+    <ul>
+      <li data-i18n>What was observed is kept apart from what was only inferred from the version.</li>
+      <li data-i18n>FTP, SSH, HTTP and TLS get checks of their own.</li>
+      <li data-i18n>Copy the report and send it to whoever will fix it.</li>
+    </ul>
+  </div>
+  <div class="demo demo--report" aria-hidden="true">
+    <div><span class="pill sev-high" data-i18n>high</span><p><strong data-i18n>Passwords accepted in clear text</strong></p></div>
+    <div><span class="pill sev-high" data-i18n>high</span><p><strong data-i18n>2 known CVEs for vsftpd 3.0.3</strong> <span class="pill" data-i18n>By version</span></p></div>
+    <div><span class="pill sev-medium" data-i18n>medium</span><p><strong data-i18n>Anonymous login allowed</strong></p></div>
+    <div><span class="pill sev-low" data-i18n>low</span><p><strong data-i18n>Weak SSH algorithms offered</strong></p></div>
+  </div>
+</section>
+</div>
+
+<section class="compare" id="compare">
+  <h2 data-i18n>Why not just use a port scanner?</h2>
+  <table>
+    <thead><tr><td></td><th scope="col" data-i18n>Simple port scanner</th><th scope="col" class="us">GFONSECA Security</th></tr></thead>
+    <tbody>
+      <tr><th scope="row" data-i18n>Site behind Cloudflare</th><td data-i18n>Lists ports that are not yours</td><td class="us" data-i18n>Lists only what really answers</td></tr>
+      <tr><th scope="row" data-i18n>Open port</th><td data-i18n>Number and service name</td><td class="us" data-i18n>Version, known vulnerabilities and configuration</td></tr>
+      <tr><th scope="row" data-i18n>Vulnerabilities</th><td data-i18n>You look them up yourself</td><td class="us" data-i18n>Sorted, with those already exploited highlighted</td></tr>
+      <tr><th scope="row" data-i18n>Next step</th><td data-i18n>Up to you</td><td class="us" data-i18n>How to fix each item</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="faq" id="faq">
+  <h2 data-i18n>Good to know</h2>
+  <div class="faq-list">
+    <details open><summary data-i18n>Can I analyze any site?</summary><p data-i18n>Analyze only what is yours or what you have permission to test. The scan connects to the ports of the target, and its owner can see that.</p></details>
+    <details><summary data-i18n>Can the analysis take my server down?</summary><p data-i18n>It is made to be light: it connects, reads what the service discloses and disconnects. It does not exploit flaws or guess passwords. On FTP, it tries the public anonymous login.</p></details>
+    <details><summary data-i18n>Does a listed CVE mean I am vulnerable?</summary><p data-i18n>Not always. The match is made by version, and Linux distributions often fix flaws without changing the number. Use the list to know where to look first.</p></details>
+    <details><summary data-i18n>What do you keep about me?</summary><p data-i18n>There is no account. The server log records your IP and the address analyzed, to prevent abuse. Reports are not saved: copy yours before leaving.</p></details>
+    <details><summary data-i18n>What are the limits?</summary><p data-i18n>5 scans and 10 deep analyses per minute, one at a time. About 70 of the most common ports are checked, not all 65,535.</p></details>
+  </div>
+</section>
+
+<section class="closing on-brand">
+  <h2 data-i18n>Find out before someone else does.</h2>
+  <a class="btn btn--light" href="#target" id="closingBtn" data-i18n>Analyze my server</a>
+  <p data-i18n>Free and no sign-up.</p>
+</section>
+</div>
+</main>
+
+<footer class="site-footer">
+  <span>GFONSECA <b>Security</b> <small>v4.0</small></span>
+  <a href="https://github.com/guizeira/security-dashboard" rel="noopener" data-i18n>Source code on GitHub</a>
+</footer>
+
+<script src="/static/js/i18n.js?v=400"></script>
+<script src="/static/js/app.js?v=400"></script>
+<script src="/static/js/reveal.js?v=400"></script>
 </body>
 </html>

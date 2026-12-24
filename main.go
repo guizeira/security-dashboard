@@ -17,8 +17,8 @@ import (
 // cloudflareinsights.com: Web Analytics beacon injected by Cloudflare at the edge.
 const contentSecurityPolicy = "default-src 'none'; " +
 	"script-src 'self' https://static.cloudflareinsights.com; " +
-	"style-src 'self' https://fonts.googleapis.com; " +
-	"font-src https://fonts.gstatic.com; " +
+	"style-src 'self'; " +
+	"font-src 'self'; " +
 	"img-src 'self' data:; " +
 	"connect-src 'self' https://cloudflareinsights.com; " +
 	"base-uri 'none'; " +
