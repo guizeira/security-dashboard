@@ -27,6 +27,8 @@ func TestServiceExposure(t *testing.T) {
 		{9200, "http", "Elasticsearch REST API 7.1", "elasticsearch"},
 		{8080, "http", "Elasticsearch REST API 7.1", "elasticsearch"},
 		{15672, "http", "Cowboy httpd", "rabbitmq"},
+		{7474, "http", "Jetty 9.4", "database"}, // Neo4j
+		{7777, "http", "", ""},
 		{6443, "ssl/http", "Golang net/http server", "kubernetes"},
 		{6443, "ssl/unknown", "", "kubernetes"},
 		{3389, "http", "", ""}, // RDP is not spoken over HTTP

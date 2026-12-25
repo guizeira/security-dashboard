@@ -107,7 +107,7 @@ func TestJoomlaCPE(t *testing.T) {
 }
 
 func TestScannablePort(t *testing.T) {
-	for in, want := range map[string]bool{"443": true, "2052": true, "22": true, "4": false, "-p-": false, "0": false, "443,22": false} {
+	for in, want := range map[string]bool{"443": true, "2052": true, "7474": true, "7777": true, "7778": true, "22": true, "4": false, "-p-": false, "0": false, "443,22": false} {
 		if _, ok := scannablePort(in); ok != want {
 			t.Errorf("%q: %v", in, ok)
 		}

@@ -65,7 +65,7 @@ var exposedServices = map[string]string{
 
 // Products that nmap reports as plain HTTP.
 var exposedProducts = []struct{ product, exposure string }{
-	{"kibana", "kibana"}, {"elasticsearch", "elasticsearch"}, {"couchdb", "database"}, {"rabbitmq", "rabbitmq"},
+	{"kibana", "kibana"}, {"elasticsearch", "elasticsearch"}, {"couchdb", "database"}, {"neo4j", "database"}, {"rabbitmq", "rabbitmq"},
 	{"docker", "docker"}, {"kubernetes", "kubernetes"}, {"etcd", "etcd"}, {"solr", "solr"},
 	{"consul", "consul"}, {"ollama", "ollama"},
 }
@@ -76,7 +76,7 @@ var exposedPorts = map[int]string{
 	2049: "nfs", 2181: "zookeeper", 2323: "telnet", 2375: "docker", 2379: "etcd", 3306: "database",
 	3307: "database", 3389: "rdp", 5432: "database", 5433: "database", 5601: "kibana", 5672: "broker",
 	5900: "vnc", 5984: "database", 5985: "winrm", 6000: "x11", 6379: "redis", 6380: "redis", 6443: "kubernetes",
-	8009: "ajp", 8500: "consul", 8983: "solr", 9042: "database", 9092: "broker", 9200: "elasticsearch",
+	7474: "database", 8009: "ajp", 8500: "consul", 8983: "solr", 9042: "database", 9092: "broker", 9200: "elasticsearch",
 	9300: "es-transport", 10250: "kubelet", 11211: "memcached", 11434: "ollama", 15672: "rabbitmq",
 	27017: "database", 27018: "database",
 }
