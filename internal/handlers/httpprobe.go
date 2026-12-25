@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -47,6 +48,63 @@ func fetchPage(ctx context.Context, t *Target, scheme string, port int) (*httpRe
 	}
 }
 
+// Replaced in tests, where hosts live on the loopback.
+var resolveSite = ResolveTarget
+
+// followSite follows redirects between names of the same site, such as
+// example.com to www.example.com, on the same scheme and port. Every new name
+// goes through ResolveTarget, so a redirect cannot reach an internal address.
+// It returns the last response and the target that gave it.
+func followSite(ctx context.Context, t *Target, scheme string, port int, r *httpResult) (*httpResult, *Target) {
+	for hop := 0; hop < 3 && r.Status >= 300 && r.Status < 400; hop++ {
+		name, path, ok := siteRedirect(t.Host, scheme, port, r.Header.Get("Location"))
+		if !ok {
+			break
+		}
+		next, err := resolveSite(ctx, name)
+		if err != nil {
+			break
+		}
+		page, err := fetchPath(ctx, next, scheme, port, path)
+		if err != nil {
+			break
+		}
+		if again, ok := sameOriginPath(next.Host, scheme, port, path, page.Header.Get("Location")); ok && page.Status >= 300 && page.Status < 400 && again != path {
+			if p, err := fetchPath(ctx, next, scheme, port, again); err == nil {
+				page = p // "/" -> "/en/"
+			}
+		}
+		t, r = next, page
+	}
+	return r, t
+}
+
+func siteRedirect(host, scheme string, port int, location string) (name, path string, ok bool) {
+	u, err := url.Parse(location)
+	if err != nil || u.Scheme != scheme {
+		return "", "", false
+	}
+	name = strings.ToLower(u.Hostname())
+	if _, err := netip.ParseAddr(host); err == nil || name == host || !sameSite(name, host) {
+		return "", "", false
+	}
+	p := u.Port()
+	if p == "" {
+		p = defaultPorts[scheme]
+	}
+	return name, u.RequestURI(), p == strconv.Itoa(port)
+}
+
+func siteURL(t *Target, scheme string, port int) string {
+	u := scheme + "://" + t.Host
+	if p := strconv.Itoa(port); p != defaultPorts[scheme] {
+		u += ":" + p
+	}
+	return u
+}
+
+var defaultPorts = map[string]string{"http": "80", "https": "443"}
+
 func sameOriginPath(host, scheme string, port int, base, location string) (string, bool) {
 	b, err := url.Parse(scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port)) + base)
 	if err != nil || location == "" {
@@ -58,7 +116,7 @@ func sameOriginPath(host, scheme string, port int, base, location string) (strin
 	}
 	p := u.Port()
 	if p == "" {
-		p = map[string]string{"http": "80", "https": "443"}[scheme]
+		p = defaultPorts[scheme]
 	}
 	return u.RequestURI(), p == strconv.Itoa(port)
 }
@@ -154,10 +212,17 @@ func LookupHTTP(c *fiber.Ctx) error {
 
 	plainCh := make(chan *httpResult, 1)
 	go func() {
-		r, _ := fetchHTTP(ctx, t, "http", 80)
+		r, err := fetchHTTP(ctx, t, "http", 80)
+		if err == nil {
+			r, _ = followSite(ctx, t, "http", 80, r)
+		}
 		plainCh <- r
 	}()
-	page, _ := fetchHTTP(ctx, t, "https", 443)
+	page, err := fetchPage(ctx, t, "https", 443)
+	site := t
+	if err == nil {
+		page, site = followSite(ctx, t, "https", 443, page)
+	}
 	plain := <-plainCh
 
 	redirects := false
@@ -173,12 +238,17 @@ func LookupHTTP(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"active": false})
 	}
 
+	analyzed := ""
+	if site.Host != t.Host {
+		analyzed = siteURL(site, "https", 443)
+	}
 	cdn := ""
 	if isCloudflare(t.PrimaryAddr()) {
 		cdn = "Cloudflare"
 	}
 	return c.JSON(fiber.Map{
 		"active":         true,
+		"page":           analyzed,
 		"https":          https,
 		"http_open":      plain != nil,
 		"https_redirect": redirects,

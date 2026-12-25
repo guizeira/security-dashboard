@@ -226,6 +226,10 @@ go run .
 | `GET` | `/api/scan-stream?target=` | 🔌 Nmap SSE stream |
 | `GET` | `/api/deep-scan?target=&port=` | 🔬 Version, TLS, headers and CVEs of one port (SSE) |
 
+**Second pass:** ports the fast scan did not see are tried again, and a port that connects but closes without answering is shown as restricted.
+
+**Exposure:** the risk follows the service that answered, not the port number.
+
 **Cloudflare targets:** the edge accepts TCP on 13 ports for every site, so those are only reported when an HTTP request reaches a live service.
 
 **CVEs** are matched by disclosed version against [NVD](https://nvd.nist.gov/), with [EPSS](https://www.first.org/epss/) scores and CISA KEV flags. No exploit or brute-force script is run, so matches are potential, not confirmed. Support status comes from [endoflife.date](https://endoflife.date/).

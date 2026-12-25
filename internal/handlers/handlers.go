@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -275,7 +276,7 @@ func LookupSSL(c *fiber.Ctx) error {
 // NMAP STREAM (SSE)
 // ======================================================
 
-const nmapPorts = "21,22,25,53,80,110,111,123,135,139,143,161,389,443,445,465,587,631,990,993,995,1025,1433,1521,1723,1883,2049,2082,2083,2086,2087,2095,2096,2181,2375,2376,3000,3001,3306,3389,4443,5432,5601,5672,5900,5985,5986,6379,6443,6667,7001,7070,7443,7777,8000,8008,8080,8081,8088,8443,8888,9000,9090,9091,9200,9300,9443,10000,11211,15672,27017"
+const nmapPorts = "21,22,23,25,53,80,110,111,123,135,139,143,161,389,443,445,465,512,513,514,548,554,587,631,873,990,993,995,1025,1080,1433,1521,1723,1883,2049,2052,2053,2077,2078,2082,2083,2086,2087,2095,2096,2181,2222,2323,2375,2376,2379,3000,3001,3128,3306,3307,3389,4443,4848,5000,5432,5433,5601,5672,5900,5984,5985,5986,6000,6379,6380,6443,6667,7001,7002,7070,7443,7777,8000,8001,8008,8009,8080,8081,8082,8088,8089,8161,8200,8443,8500,8834,8880,8888,8983,9000,9042,9090,9091,9092,9100,9200,9300,9418,9443,10000,10050,10250,11211,11434,15672,22222,27017,27018,50000"
 
 func nonCloudflarePorts() string {
 	keep := []string{}
@@ -353,7 +354,7 @@ func StreamScan(c *fiber.Ctx) error {
 	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
 		defer scans.release(client)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		defer cancel()
 
 		out := &sseWriter{w: w}
@@ -361,7 +362,8 @@ func StreamScan(c *fiber.Ctx) error {
 		var portsMu sync.Mutex
 		report := func(p portResult) {
 			if n, err := strconv.Atoi(p.Port); err == nil {
-				p.Risk = exposureRisks[n]
+				e, _ := serviceExposure(n, p.Service, p.Version)
+				p.Risk = e.Message
 			}
 			portsMu.Lock()
 			openPorts = append(openPorts, p)
@@ -377,7 +379,8 @@ func StreamScan(c *fiber.Ctx) error {
 		ports, unconfirmed := nmapPorts, []string{}
 		var edge sync.WaitGroup
 		defer edge.Wait() // out must not be used after this function returns
-		if isCloudflare(t.PrimaryAddr()) {
+		proxied := isCloudflare(t.PrimaryAddr())
+		if proxied {
 			_ = out.send("edge", "Cloudflare")
 			ports = nonCloudflarePorts()
 			for port := range cloudflarePorts {
@@ -395,72 +398,63 @@ func StreamScan(c *fiber.Ctx) error {
 			}
 		}
 
-		// Scan the validated IP, never the hostname, so a DNS change cannot
-		// redirect nmap to an internal address after validation.
-		args := []string{
-			"-Pn", "-sV", "--version-light", "-T4",
-			"--stats-every", "1s",
-			"--min-rate", "1000", "--max-retries", "1",
-			"--host-timeout", "110s",
-			"--open", "-oN", "-",
-			"-p", ports,
-		}
-		if t.PrimaryAddr().Is6() {
-			args = append(args, "-6")
-		}
-		args = append(args, addr)
-		cmd := exec.CommandContext(ctx, "nmap", args...)
-
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			_ = out.send("scan-error", "scanner unavailable")
-			return
-		}
-		stderr, err := cmd.StderrPipe()
-		if err != nil {
-			_ = out.send("scan-error", "scanner unavailable")
-			return
-		}
-		if err := cmd.Start(); err != nil {
-			log.Printf("nmap start: %v", err)
-			_ = out.send("scan-error", "scanner unavailable")
-			return
-		}
-
-		// Progress lines come from stderr ("About 42.00% done").
-		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sc := bufio.NewScanner(stderr)
-			for sc.Scan() {
-				if p, ok := parseProgress(sc.Text()); ok {
-					if out.send("progress", p) != nil {
-						cancel() // client disconnected: stop nmap
-					}
-				}
+		found := map[string]bool{}
+		silent := []string{} // completed the handshake, then hung up without a word
+		onPort := func(p portResult) {
+			if found[p.Port] {
+				return
 			}
-		}()
-
-		sc := bufio.NewScanner(stdout)
-		for sc.Scan() {
-			p, ok := parsePortLine(sc.Text())
-			if !ok {
-				continue
-			}
-			// The handshake completed but the peer hung up without a word:
-			// usually a firewall or proxy, not a service.
 			if p.Service == "tcpwrapped" {
-				portsMu.Lock()
-				unconfirmed = append(unconfirmed, p.Port)
-				portsMu.Unlock()
-				continue
+				if !slices.Contains(silent, p.Port) {
+					silent = append(silent, p.Port)
+				}
+				return
 			}
+			found[p.Port] = true
 			report(p)
 		}
+		onProgress := func(p string) {
+			if out.send("progress", p) != nil {
+				cancel() // client disconnected: stop nmap
+			}
+		}
+		waitErr := scanPorts(ctx, t, ports, onPort, onProgress, "--min-rate", "1000", "--max-retries", "1", "--host-timeout", "100s")
 
-		wg.Wait() // pipes must be drained before Wait
-		waitErr := cmd.Wait()
+		// The first pass is fast and may miss ports, so whatever it did not
+		// see gets a second, slower chance.
+		if waitErr == nil && out.err == nil {
+			missed := []string{}
+			for _, p := range strings.Split(ports, ",") {
+				if !found[p] && !slices.Contains(silent, p) {
+					missed = append(missed, p)
+				}
+			}
+			if proxied {
+				missed = nil // the edge drops everything but the ports verified above
+			}
+			recovered := connectable(ctx, t, missed)
+			retry := append(slices.Clone(silent), recovered...)
+			if len(retry) > 0 && len(retry) <= maxSilentPorts {
+				// Failing here only leaves these ports unconfirmed.
+				if err := scanPorts(ctx, t, strings.Join(retry, ","), onPort, onProgress, "--max-retries", "3", "--host-timeout", "40s"); err != nil {
+					log.Printf("nmap retry %s: %v", t.Host, err)
+				}
+			}
+			// A few silent ports are services limited to certain addresses. Many
+			// of them, or any at Cloudflare, are a firewall answering for all.
+			restricted := !proxied && len(retry) <= maxSilentPorts
+			for _, p := range retry {
+				switch {
+				case found[p]:
+				case restricted:
+					report(portResult{Port: p, Status: "restricted", Service: "tcpwrapped", Note: "Open, but it closes the connection without answering. It may accept only certain addresses."})
+				default:
+					portsMu.Lock()
+					unconfirmed = append(unconfirmed, p)
+					portsMu.Unlock()
+				}
+			}
+		}
 		edge.Wait()
 
 		switch {
@@ -491,6 +485,83 @@ func StreamScan(c *fiber.Ctx) error {
 	})
 
 	return nil
+}
+
+const maxSilentPorts = 10
+
+// scanPorts runs nmap with version detection. It scans the validated IP, never
+// the hostname, so a DNS change cannot redirect it to an internal address.
+func scanPorts(ctx context.Context, t *Target, ports string, onPort func(portResult), onProgress func(string), extra ...string) error {
+	args := append([]string{
+		"-Pn", "-sV", "--version-light", "-T4",
+		"--stats-every", "1s",
+		"--open", "-oN", "-",
+		"-p", ports,
+	}, extra...)
+	if t.PrimaryAddr().Is6() {
+		args = append(args, "-6")
+	}
+	cmd := exec.CommandContext(ctx, "nmap", append(args, t.PrimaryAddr().String())...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	// Progress lines come from stderr ("About 42.00% done").
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sc := bufio.NewScanner(stderr)
+		for sc.Scan() {
+			if p, ok := parseProgress(sc.Text()); ok {
+				onProgress(p)
+			}
+		}
+	}()
+	sc := bufio.NewScanner(stdout)
+	for sc.Scan() {
+		if p, ok := parsePortLine(sc.Text()); ok {
+			onPort(p)
+		}
+	}
+	wg.Wait() // pipes must be drained before Wait
+	return cmd.Wait()
+}
+
+// connectable returns which ports complete a TCP handshake.
+func connectable(ctx context.Context, t *Target, ports []string) []string {
+	open := make([]bool, len(ports))
+	slots := make(chan struct{}, 30)
+	var wg sync.WaitGroup
+	for i, p := range ports {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			d := net.Dialer{Timeout: 3 * time.Second}
+			if conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(t.PrimaryAddr().String(), p)); err == nil {
+				conn.Close()
+				open[i] = true
+			}
+		}()
+	}
+	wg.Wait()
+	out := []string{}
+	for i, p := range ports {
+		if open[i] {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func parseProgress(line string) (string, bool) {

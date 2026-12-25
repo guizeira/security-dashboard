@@ -32,26 +32,6 @@ func observed(sev, title, detail, fix string) Finding {
 }
 
 // ======================================================
-// EXPOSURE
-// ======================================================
-
-// Less severe than an exposed database or remote administration service.
-var moderateExposure = map[int]bool{21: true, 111: true, 389: true, 1883: true, 5601: true, 5672: true, 6443: true, 15672: true}
-
-func exposureFindings(port int) []Finding {
-	msg, ok := exposureRisks[port]
-	if !ok {
-		return nil
-	}
-	sev := "high"
-	if moderateExposure[port] {
-		sev = "medium"
-	}
-	return []Finding{observed(sev, "Sensitive service reachable from the internet", msg,
-		"Allow only trusted source addresses, or move it behind a VPN.")}
-}
-
-// ======================================================
 // TLS
 // ======================================================
 

@@ -77,6 +77,7 @@ type deepReport struct {
 	Title    string          `json:"title"`
 	Status   int             `json:"status"`
 	Redirect string          `json:"redirect"`
+	Page     string          `json:"page"` // analyzed instead, after a redirect within the site
 	Headers  []headerCheck   `json:"headers"`
 	TLS      []tlsVersion    `json:"tls"`
 	Cert     *certInfo       `json:"cert"`
@@ -87,37 +88,6 @@ type deepReport struct {
 const maxProducts = 6 // each one may cost a rate-limited NVD request
 
 var errPortSilent = errors.New("the port did not answer this time, run the scan again")
-
-// Services that should rarely face the internet.
-var exposureRisks = map[int]string{
-	21:    "FTP is obsolete and usually sends passwords in clear text. Prefer SFTP.",
-	23:    "Telnet is unencrypted. Replace it with SSH.",
-	111:   "RPC portmapper discloses internal services and is abused for amplification.",
-	135:   "Windows RPC should not be reachable from the internet.",
-	139:   "NetBIOS should not be reachable from the internet.",
-	389:   "LDAP without TLS exposes directory data and credentials.",
-	445:   "SMB exposed to the internet is a common ransomware entry point.",
-	1433:  "Database exposed to the internet. Restrict it by firewall.",
-	1521:  "Database exposed to the internet. Restrict it by firewall.",
-	1883:  "MQTT without TLS. Restrict access or use port 8883.",
-	2049:  "NFS should not be reachable from the internet.",
-	2181:  "ZooKeeper has no authentication by default.",
-	2375:  "Unauthenticated Docker API gives root on the host.",
-	3306:  "Database exposed to the internet. Restrict it by firewall.",
-	3389:  "RDP is a frequent brute-force target. Put it behind a VPN.",
-	5432:  "Database exposed to the internet. Restrict it by firewall.",
-	5601:  "Kibana should sit behind authentication or a VPN.",
-	5672:  "Message broker exposed to the internet.",
-	5900:  "VNC is a frequent brute-force target. Put it behind a VPN.",
-	5985:  "WinRM over HTTP should not be reachable from the internet.",
-	6379:  "Redis is meant for trusted networks only.",
-	6443:  "Kubernetes API reachable from the internet. Restrict source addresses.",
-	9200:  "Elasticsearch exposed to the internet often leaks data.",
-	9300:  "Elasticsearch transport port should be internal.",
-	11211: "Memcached has no authentication and is abused for amplification.",
-	15672: "RabbitMQ management console exposed to the internet.",
-	27017: "Database exposed to the internet. Restrict it by firewall.",
-}
 
 func scannablePort(raw string) (int, bool) {
 	n, err := strconv.Atoi(raw)
@@ -206,6 +176,7 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 	var ssh *sshAlgorithms
 	var ftp *ftpInfo
 	scheme, distro := "", false
+	detected, product := "", "" // as nmap reports them, for the exposure
 
 	if r.Edge {
 		// Fingerprinting the edge would describe Cloudflare, not the target.
@@ -214,9 +185,22 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 		step("Detecting service and version...")
 		s, ok := nmapService(ctx, t, port)
 		if !ok {
+			s, ok = nmapService(ctx, t, port) // a lost packet looks like a closed port
+		}
+		if !ok {
 			return r, errPortSilent
 		}
-		r.Service = s.Name
+		r.Service, detected, product = s.Name, s.Name, s.Product
+		if s.Method == "table" {
+			detected += "?"
+		}
+		if s.Tunnel == "ssl" {
+			detected = "ssl/" + detected
+		}
+		if s.Name == "tcpwrapped" {
+			r.Service = ""
+			r.Checks = []reportCheck{{"Access", true, "Restricted: it closes the connection without answering"}}
+		}
 		r.Banner = strings.Join(strings.Fields(s.Product+" "+s.Version+" "+s.ExtraInfo), " ")
 		distro = isDistroBuild(r.Banner + " " + s.OSType)
 		for _, cpe := range s.CPEs {
@@ -296,17 +280,25 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 	}
 
 	if ftp == nil { // the FTP findings already cover the exposure
-		add(exposureFindings(port)...)
+		add(exposureFindings(port, detected, product)...)
 	}
 
 	if scheme == "http" || scheme == "https" {
 		step("Inspecting HTTP response...")
 		hctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		h, err := fetchPage(hctx, t, scheme, port)
-		cancel()
 		if r.Edge && (err != nil || !classifyEdge(port, h.Status, h.Header).Online) {
+			cancel()
 			return r, errPortSilent
 		}
+		host := t.Host
+		if err == nil {
+			var site *Target
+			if h, site = followSite(hctx, t, scheme, port, h); site.Host != t.Host {
+				host, r.Page = site.Host, siteURL(site, scheme, port)
+			}
+		}
+		cancel()
 		if err == nil {
 			r.Status, r.Title = h.Status, pageTitle(h.Body)
 			server := h.Header.Get("Server")
@@ -321,11 +313,11 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 				// A bare redirect has no content to protect.
 				r.Redirect = clip(h.Header.Get("Location"), 200)
 				if scheme == "http" && !strings.HasPrefix(strings.ToLower(r.Redirect), "https://") {
-					add(httpFindings(h, t.Host, false, nil)...)
+					add(httpFindings(h, host, false, nil)...)
 				}
 			} else {
 				r.Headers = checkHeaders(h.Header, scheme == "https")
-				add(httpFindings(h, t.Host, scheme == "https", r.Headers)...)
+				add(httpFindings(h, host, scheme == "https", r.Headers)...)
 				add(esFinding(h)...)
 			}
 		}
@@ -396,6 +388,7 @@ func isDistroBuild(s string) bool {
 
 type nmapServiceInfo struct {
 	Name      string   `xml:"name,attr"`
+	Method    string   `xml:"method,attr"` // "table": guessed from the port number
 	Product   string   `xml:"product,attr"`
 	Version   string   `xml:"version,attr"`
 	ExtraInfo string   `xml:"extrainfo,attr"`

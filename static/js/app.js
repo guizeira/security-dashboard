@@ -388,6 +388,7 @@ function loadHTTP(target) {
             return;
         }
         el.innerHTML =
+            (data.page ? row("Page analyzed", data.page) : "") +
             row("Status", data.status) +
             (data.title ? row("Title", data.title) : "") +
             (data.server ? row("Server", data.server) : "") +
@@ -450,10 +451,10 @@ function portsCard() {
 
 function portTile(p) {
     return `
-        <div class="port-tile" id="port-${esc(p.port)}" data-port="${esc(p.port)}">
+        <div class="port-tile${p.status === "restricted" ? " is-restricted" : ""}" id="port-${esc(p.port)}" data-port="${esc(p.port)}">
             <span class="port-big">${esc(p.port)}</span>
             <div class="port-main">
-            ${p.service ? `<span class="port-service">${esc(p.service)}</span>` : `<span class="port-service" ${tt("Unknown service")}</span>`}
+            ${p.status === "restricted" ? `<span class="port-service" ${tt("Restricted service")}</span>` : p.service ? `<span class="port-service">${esc(p.service)}</span>` : `<span class="port-service" ${tt("Unknown service")}</span>`}
             ${p.version ? `<span class="port-version">${esc(p.version)}</span>` : ""}
             ${p.note ? `<span class="port-note" ${tt(p.note)}</span>` : ""}
             ${p.risk ? `<span class="port-note" ${tt(p.risk)}</span>` : ""}
@@ -470,7 +471,8 @@ function updatePortCount() {
     const el = document.getElementById("ports-count");
     if (!el) return;
     const n = document.querySelectorAll(".port-tile").length;
-    const found = `${n} service${n === 1 ? "" : "s"} online`;
+    const online = document.querySelectorAll(".port-tile:not(.is-restricted)").length;
+    const found = `${online} service${online === 1 ? "" : "s"} online`;
     setText(el, deep.failed && !n ? "Scan failed" : deep.ready ? found : (n ? `${found}, still scanning...` : "Scanning..."));
     const pending = n - deep.results.size;
     const busy = deep.all && pending > 0;
@@ -646,6 +648,7 @@ function renderDeep(r, listed) {
         r.greeting ? row("Greeting", r.greeting) : "",
         r.status ? row("HTTP status", r.status) : "",
         r.redirect ? row("Redirects to", r.redirect) : "",
+        r.page ? row("Page analyzed", r.page) : "",
         r.title ? row("Title", r.title) : ""
     ].join("");
 
