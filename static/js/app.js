@@ -641,6 +641,12 @@ function renderDeep(r) {
     if (r.headers) sections.push(`<section><h4 ${tt("Security headers")}</h4>${headerRows(r.headers)}</section>`);
 
     return `
+        <header class="print-head">
+            <p>GFONSECA <b>Security</b></p>
+            <h2>${esc(currentTarget)}</h2>
+            <p><b ${tt(`Port ${r.port}`)}</b> <span>${esc(`${r.service} ${r.banner}`.trim())}</span></p>
+            <p id="print-date"></p>
+        </header>
         ${renderFindings(r.findings)}
         ${r.edge ? `<p class="deep-note" ${tt("This port is behind Cloudflare: TLS results describe the edge, and the server software is only visible if the site discloses it.")}</p>` : ""}
         <div class="deep-grid${sections.length > 3 ? " deep-grid--many" : ""}">${sections.join("")}</div>
@@ -648,6 +654,9 @@ function renderDeep(r) {
         ${r.products.length
             ? r.products.map(renderProduct).join("")
             : `<p class="deep-note" ${tt("No exact software version is disclosed, so CVEs cannot be checked. This does not mean there are none.")}</p>`}
+        <div class="report-end">
+            <button type="button" class="btn-deep" id="export-pdf">${icon("file-text")} <span ${tt("Export report as PDF")}</span></button>
+        </div>
     `;
 }
 
@@ -708,7 +717,6 @@ function renderProduct(p) {
                 <details class="cve-more">
                     <summary ${tt(`Show ${rest.length} more`)}</summary>
                     <ul class="cve-list">${rest.map(renderCVE).join("")}</ul>
-                    ${p.total > p.cves.length ? `<p class="deep-note" ${tt(`Showing ${p.cves.length} of ${p.total}.`)}</p>` : ""}
                 </details>` : ""}
         </div>
     `;
@@ -735,6 +743,30 @@ async function copyReport(btn) {
         setText(btn, "Copy failed");
     }
     setTimeout(() => setText(btn, "Copy report"), 2000);
+}
+
+// The browser's own print dialog saves the PDF, with a layout from the print
+// styles. The page is put back as it was when the dialog closes.
+function exportPDF() {
+    const root = document.documentElement;
+    const { theme } = root.dataset;
+    const { title } = document;
+    const closed = [...document.querySelectorAll("#deep-panel details:not([open])")];
+
+    document.getElementById("print-date").textContent =
+        new Date().toLocaleString(root.lang, { dateStyle: "long", timeStyle: "short" });
+    closed.forEach(d => { d.open = true; });
+    root.dataset.theme = "light";
+    document.body.dataset.print = "report";
+    document.title = `security-${currentTarget}-${deepReport.port}`; // suggested file name
+
+    window.addEventListener("afterprint", () => {
+        closed.forEach(d => { d.open = false; });
+        root.dataset.theme = theme;
+        delete document.body.dataset.print;
+        document.title = title;
+    }, { once: true });
+    window.print();
 }
 
 function cvssFacts(vector) {
@@ -801,6 +833,7 @@ document.getElementById("results").addEventListener("click", (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
     if (btn.id === "copy-report") copyReport(btn);
+    else if (btn.id === "export-pdf") exportPDF();
     else if (btn.id === "deep-all") analyzeAll();
     else if (btn.classList.contains("btn-port")) selectPort(btn.dataset.port);
 });

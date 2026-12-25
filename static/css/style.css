@@ -836,6 +836,24 @@ main { flex: 1; overflow-x: clip; }
 }
 .cve-more[open] > summary { padding-bottom: 14px; }
 
+.report-end { display: flex; justify-content: center; margin-top: 28px; }
+.print-head { display: none; }
+
+/* PDF export: only the open report, on white paper. */
+@media print {
+    [data-print] { display: block; background: #fff; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    [data-print] :is(.topbar, .hero, .landing, .site-footer, .card-header, #ports-progress, .port-tile, #ports-ignored, .btn-deep, .report-end, .cve-more > summary),
+    [data-print] #results > :not(#ports-card) { display: none !important; }
+    [data-print] :is(#results, #ports-card, .deep-panel) { display: block; max-width: none; padding: 0; border: 0; background: none; }
+    [data-print] .print-head { display: block; margin-bottom: 22px; padding-bottom: 14px; border-bottom: 2px solid var(--accent); }
+    [data-print] .print-head h2 { margin: 6px 0 2px; font-size: 26px; line-height: 1.2; overflow-wrap: anywhere; }
+    [data-print] #print-date { color: var(--muted); }
+    [data-print] :is(.finding, .cve-item, .deep-grid section, .product-head) { break-inside: avoid; }
+    [data-print] :is(h4, .product-head) { break-after: avoid; }
+    [data-print] .cve-more { border-top: 0; }
+}
+@page { margin: 14mm; }
+
 /* Progress */
 
 .progress-wrapper {

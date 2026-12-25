@@ -298,7 +298,8 @@ data_security/
 
 - [ ] 🐳 `docker-compose.yml` for one-command local setup
 - [ ] ⚙️ Environment variables (port, timeout, custom port list)
-- [ ] 📄 Report export (JSON / PDF)
+- [x] 📄 Report export (PDF)
+- [ ] 📄 Report export (JSON)
 - [ ] 📜 Scan history & persistence
 - [x] 🌙 Theme toggle (dark / light)
 

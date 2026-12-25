@@ -84,10 +84,7 @@ type deepReport struct {
 	Products []productReport `json:"products"`
 }
 
-const (
-	maxCVEsShown = 100
-	maxProducts  = 6 // each one may cost a rate-limited NVD request
-)
+const maxProducts = 6 // each one may cost a rate-limited NVD request
 
 var errPortSilent = errors.New("the port did not answer this time, run the scan again")
 
@@ -378,9 +375,7 @@ func buildProductReport(ctx context.Context, p Product, ssh *sshAlgorithms) prod
 		if c.FixedIn != "" && (pr.FixedIn == "" || compareVersions(c.FixedIn, pr.FixedIn) > 0) {
 			pr.FixedIn = c.FixedIn
 		}
-		if len(pr.CVEs) < maxCVEsShown {
-			pr.CVEs = append(pr.CVEs, c)
-		}
+		pr.CVEs = append(pr.CVEs, c)
 	}
 	return pr
 }
