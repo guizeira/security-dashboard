@@ -163,7 +163,7 @@ main { flex: 1; overflow-x: clip; }
 
 /* ---------- buttons ---------- */
 
-.btn, .btn-port, .btn-deep {
+.btn, .btn-port, .btn-deep, .btn-primary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -180,6 +180,9 @@ main { flex: 1; overflow-x: clip; }
 }
 .btn--light { background: #fff; color: #4a1d96; font-weight: 700; }
 .btn--light:hover { background: #ebe0ff; }
+.btn-primary { background: var(--accent-bg); color: #fff; }
+.btn-primary:hover { background: var(--accent-bg-hover); }
+.btn-primary:disabled { background: var(--accent-soft); color: var(--accent); cursor: default; }
 .btn-port { background: var(--accent-soft); color: var(--accent); }
 .btn-port:hover { background: var(--accent-bg); color: #fff; }
 .btn-deep, .is-done .btn-port { border-color: var(--line); background: var(--control); color: var(--text); }
@@ -510,6 +513,7 @@ main { flex: 1; overflow-x: clip; }
 }
 
 .ports-header {
+    padding-block: 10px;
     min-height: 52px;
 }
 
@@ -836,21 +840,33 @@ main { flex: 1; overflow-x: clip; }
 }
 .cve-more[open] > summary { padding-bottom: 14px; }
 
-.report-end { display: flex; justify-content: center; margin-top: 28px; }
-.print-head { display: none; }
+.server-report { padding: 24px 20px 28px; border-top: 1px solid var(--line); scroll-margin-top: 66px; }
+.server-report h3 { font-size: 20px; font-weight: 800; letter-spacing: -.015em; }
+.server-report > .deep-counts { margin-top: 10px; }
+.finding .finding-ports { color: var(--accent); font-size: 13px; font-weight: 600; }
 
-/* PDF export: only the open report, on white paper. */
+#print-report { display: none; }
+
+/* PDF export: only the server report, on white paper. */
 @media print {
     [data-print] { display: block; background: #fff; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-    [data-print] :is(.topbar, .hero, .landing, .site-footer, .card-header, #ports-progress, .port-tile, #ports-ignored, .btn-deep, .report-end, .cve-more > summary),
-    [data-print] #results > :not(#ports-card) { display: none !important; }
-    [data-print] :is(#results, #ports-card, .deep-panel) { display: block; max-width: none; padding: 0; border: 0; background: none; }
-    [data-print] .print-head { display: block; margin-bottom: 22px; padding-bottom: 14px; border-bottom: 2px solid var(--accent); }
-    [data-print] .print-head h2 { margin: 6px 0 2px; font-size: 26px; line-height: 1.2; overflow-wrap: anywhere; }
-    [data-print] #print-date { color: var(--muted); }
-    [data-print] :is(.finding, .cve-item, .deep-grid section, .product-head) { break-inside: avoid; }
-    [data-print] :is(h4, .product-head) { break-after: avoid; }
-    [data-print] .cve-more { border-top: 0; }
+    [data-print] > :not(#print-report), #print-report :is(button, .cve-more > summary) { display: none !important; }
+    #print-report { display: block; }
+    #print-report .print-head { padding-bottom: 14px; border-bottom: 2px solid var(--accent); color: var(--muted); }
+    #print-report h1 { margin: 6px 0 2px; color: var(--text); font-size: 28px; line-height: 1.2; overflow-wrap: anywhere; }
+    #print-report h2 { margin: 30px 0 10px; font-size: 20px; font-weight: 800; }
+    #print-report h2 small { margin-left: 6px; color: var(--muted); font: 500 13px var(--mono); }
+    #print-report h4 { font-size: 14px; }
+    #print-report h4 h3 { font: inherit; }
+    #print-report .deep-grid { margin-top: 12px; }
+    #print-report :is(.finding, .cve-item, .deep-grid section, .product-head, tr) { break-inside: avoid; }
+    #print-report :is(h2, h4, .product-head) { break-after: avoid; }
+    #print-report .cve-more { border-top: 0; }
+    .print-ports { width: 100%; border-collapse: collapse; }
+    .print-ports :is(th, td) { padding: 9px 12px 9px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    .print-ports th { width: 70px; font: 700 16px var(--mono); }
+    .print-ports td:nth-child(2) > * { display: block; }
+    #print-report .port-ignored { padding-inline: 0; border: 0; }
 }
 @page { margin: 14mm; }
 
@@ -938,6 +954,8 @@ main { flex: 1; overflow-x: clip; }
   .input-wrapper .icon { left: 10px; }
   .results-grid { padding: 12px 12px 32px; }
   .deep-panel { padding: 16px 12px 20px; }
+  .server-report { padding: 18px 12px 22px; }
+  .ports-tools, .ports-tools > button { width: 100%; }
   .finding { grid-template-columns: minmax(0, 1fr); padding: 14px; }
   .finding > .pill { justify-self: start; }
   .deep-product { padding: 14px; }

@@ -409,7 +409,7 @@ function loadHTTP(target) {
 // One session per scanned target. Reports are kept so switching between
 // ports is instant, and requests run one at a time in the order asked.
 function newDeepSession() {
-    return { ready: false, failed: false, queue: [], running: null, source: null, step: "", selected: null, results: new Map() };
+    return { ready: false, failed: false, queue: [], running: null, source: null, step: "", selected: null, all: false, printWhenDone: false, results: new Map() };
 }
 
 let deep = newDeepSession();
@@ -429,8 +429,11 @@ function portsCard() {
                     <span class="ports-count" id="ports-count" role="status" ${tt("Scanning...")}</span>
                 </div>
                 <div class="ports-tools">
-                    <button type="button" class="btn-deep" id="deep-all" hidden>
-                        ${icon("layers")} <span ${tt("Analyze all")}</span>
+                    <button type="button" class="btn-deep" data-export hidden>
+                        ${icon("file-text")} <span ${tt("Export server report (PDF)")}</span>
+                    </button>
+                    <button type="button" class="btn-primary" id="deep-all" hidden>
+                        ${icon("layers")} <span ${tt("Analyze all ports")}</span>
                     </button>
                 </div>
             </div>
@@ -439,6 +442,7 @@ function portsCard() {
                 <div id="ports-grid" class="ports-grid"></div>
                 <div id="deep-panel" class="deep-panel" hidden></div>
                 <div id="ports-ignored"></div>
+                <section id="server-report" class="server-report" hidden></section>
             </div>
         </div>
     `;
@@ -468,8 +472,13 @@ function updatePortCount() {
     const n = document.querySelectorAll(".port-tile").length;
     const found = `${n} service${n === 1 ? "" : "s"} online`;
     setText(el, deep.failed && !n ? "Scan failed" : deep.ready ? found : (n ? `${found}, still scanning...` : "Scanning..."));
-    // The server accepts 10 analyses per minute.
-    document.getElementById("deep-all").hidden = !(deep.ready && n > 1 && n <= 10 && deep.results.size < n);
+    const pending = n - deep.results.size;
+    const busy = deep.all && pending > 0;
+    const all = document.getElementById("deep-all");
+    all.hidden = !(deep.ready && pending > 0);
+    all.disabled = busy;
+    setText(all.querySelector("span"), busy ? `Analyzing ${deep.results.size + 1} of ${n}...` : "Analyze all ports");
+    document.querySelector(".ports-tools [data-export]").hidden = !(deep.ready && n) || busy;
 }
 
 function severityPills(findings) {
@@ -518,7 +527,8 @@ function paintPanel() {
     const result = deep.results.get(port);
     let html;
     if (result) {
-        html = result.error ? errorHtml(result.error) : renderDeep(result.report);
+        deepReport = result.report;
+        html = result.error ? errorHtml(result.error) : renderFindings(result.report.findings) + renderDeep(result.report);
     } else {
         const step = deep.running === port ? deep.step
             : deep.ready ? "Waiting for the previous analysis..." : "Waiting for the port scan to finish...";
@@ -547,10 +557,18 @@ function selectPort(port) {
 }
 
 function analyzeAll() {
-    const ports = [...document.querySelectorAll(".port-tile")].map(t => t.dataset.port);
-    if (!deep.selected) deep.selected = ports[0];
+    const ports = openPorts();
+    deep.all = true;
     enqueueDeep(ports);
-    paintPanel();
+    paintServerReport();
+}
+
+function openPorts() {
+    return [...document.querySelectorAll(".port-tile")].map(t => t.dataset.port);
+}
+
+function pendingPorts() {
+    return openPorts().filter(p => !deep.results.has(p));
 }
 
 function enqueueDeep(ports) {
@@ -583,29 +601,45 @@ function runDeep(session, port, attempt) {
             setTimeout(() => { if (session === deep) runDeep(session, port, attempt + 1); }, 600);
             return;
         }
+        // The server accepts 10 analyses per minute.
+        if (result.error && result.error.includes("too many analyses") && attempt < 12) {
+            session.step = "Waiting for the limit of analyses per minute...";
+            paintStep();
+            setTimeout(() => { if (session === deep) runDeep(session, port, attempt + 1); }, 8000);
+            return;
+        }
         session.results.set(port, result);
         session.running = null;
         session.source = null;
         if (session.selected === port) paintPanel();
         pumpDeep();
+        paintServerReport();
+        if (session.all && !pendingPorts().length) serverReportReady();
     };
 
     source.addEventListener("step", (e) => {
         if (session !== deep) return;
         session.step = e.data;
-        const el = session.selected === port && document.querySelector("#deep-panel .deep-step");
-        if (el) setText(el, e.data);
+        paintStep();
     });
     source.addEventListener("report", (e) => finish({ report: JSON.parse(e.data) }));
     source.addEventListener("scan-error", (e) => finish({ error: e.data || "Analysis failed" }));
     source.onerror = () => finish({ error: "Connection lost, try again" });
 }
 
+function paintStep() {
+    const el = deep.selected === deep.running && document.querySelector("#deep-panel .deep-step");
+    if (el) setText(el, deep.step);
+    const all = document.querySelector("#server-report .deep-step");
+    if (all) setText(all, deep.step);
+}
+
 const SEVERITIES = ["critical", "high", "medium", "low"];
 let deepReport = null;
 
-function renderDeep(r) {
-    deepReport = r;
+// Everything about one port except the list of findings. In the server report,
+// "listed" remembers software already shown for an earlier port.
+function renderDeep(r, listed) {
     const overview = [
         valueOr("Service", r.service),
         r.banner ? row("Version", r.banner) : "",
@@ -641,22 +675,12 @@ function renderDeep(r) {
     if (r.headers) sections.push(`<section><h4 ${tt("Security headers")}</h4>${headerRows(r.headers)}</section>`);
 
     return `
-        <header class="print-head">
-            <p>GFONSECA <b>Security</b></p>
-            <h2>${esc(currentTarget)}</h2>
-            <p><b ${tt(`Port ${r.port}`)}</b> <span>${esc(`${r.service} ${r.banner}`.trim())}</span></p>
-            <p id="print-date"></p>
-        </header>
-        ${renderFindings(r.findings)}
         ${r.edge ? `<p class="deep-note" ${tt("This port is behind Cloudflare: TLS results describe the edge, and the server software is only visible if the site discloses it.")}</p>` : ""}
         <div class="deep-grid${sections.length > 3 ? " deep-grid--many" : ""}">${sections.join("")}</div>
         <h4 class="software-title" ${tt("Software and known vulnerabilities")}</h4>
         ${r.products.length
-            ? r.products.map(renderProduct).join("")
+            ? r.products.map(p => renderProduct(p, r.port, listed)).join("")
             : `<p class="deep-note" ${tt("No exact software version is disclosed, so CVEs cannot be checked. This does not mean there are none.")}</p>`}
-        <div class="report-end">
-            <button type="button" class="btn-deep" id="export-pdf">${icon("file-text")} <span ${tt("Export report as PDF")}</span></button>
-        </div>
     `;
 }
 
@@ -667,8 +691,11 @@ function renderFindings(findings) {
             <button type="button" class="btn-deep" id="copy-report" ${tt("Copy report")}</button>
         </div>`;
     if (!findings.length) return head;
+    return head + findingsList(findings);
+}
+
+function findingsList(findings) {
     return `
-        ${head}
         <ul class="findings">${findings.map(f => `
             <li class="finding">
                 <span class="pill sev-${SEVERITIES.includes(f.severity) ? f.severity : "low"}" ${tt(f.severity)}</span>
@@ -676,6 +703,7 @@ function renderFindings(findings) {
                     <strong ${tt(f.title)}</strong>
                     ${f.confirmed ? "" : `<span class="pill" ${tip("Inferred from the disclosed version, not tested")} ${tt("By version")}</span>`}
                     <p ${tt(f.detail)}</p>
+                    ${f.ports ? `<p class="finding-ports" ${tt(`${f.ports.length > 1 ? "Ports" : "Port"} ${f.ports.join(", ")}`)}</p>` : ""}
                 </div>
                 <div class="finding-fix"><b ${tt("Fix")}</b><p ${tt(f.fix)}</p></div>
             </li>`).join("")}
@@ -687,7 +715,7 @@ function productName(p) {
     return `${p.name.replace(/\\/g, "").replace(/_/g, " ")} ${p.version}`;
 }
 
-function renderProduct(p) {
+function renderProduct(p, port, listed) {
     const life = p.life
         ? `<span class="pill ${p.life.eol ? "sev-high" : "pill-ok"}" ${tt(p.life.eol ? "End of life" : "Supported")}</span>` +
           (p.life.latest && p.life.latest !== p.version ? `<span class="pill" ${tt(`Latest in branch: ${p.life.latest}`)}</span>` : "")
@@ -703,6 +731,11 @@ function renderProduct(p) {
         </div>
     `;
     if (p.error) return `<div class="deep-product">${head}${errorHtml(p.error)}</div>`;
+    const key = `${productName(p)} ${p.total}`;
+    if (p.total && listed?.has(key)) {
+        return `<div class="deep-product">${head}<p class="deep-note" ${tt(`Same software as port ${listed.get(key)}: the CVEs are listed there.`)}</p></div>`;
+    }
+    listed?.set(key, port);
     if (!p.total) {
         return `<div class="deep-product">${head}<p class="deep-note" ${tt("No CVE in NVD lists this version.")}</p></div>`;
     }
@@ -745,23 +778,130 @@ async function copyReport(btn) {
     setTimeout(() => setText(btn, "Copy report"), 2000);
 }
 
-// The browser's own print dialog saves the PDF, with a layout from the print
-// styles. The page is put back as it was when the dialog closes.
-function exportPDF() {
+// ======================================================
+// SERVER REPORT
+// ======================================================
+
+// Findings of every analyzed port, worst first. The same problem on several
+// ports becomes one item.
+function serverFindings() {
+    const merged = new Map();
+    openPorts().forEach(port => (deep.results.get(port)?.report?.findings || []).forEach(f => {
+        const key = JSON.stringify([f.severity, f.title, f.detail, f.fix, f.confirmed]);
+        if (!merged.has(key)) merged.set(key, { ...f, ports: [] });
+        const { ports } = merged.get(key);
+        if (!ports.includes(port)) ports.push(port);
+    }));
+    const rank = f => SEVERITIES.indexOf(f.severity);
+    return [...merged.values()].sort((a, b) => rank(a) - rank(b));
+}
+
+function serverSummary() {
+    const findings = serverFindings();
+    const failed = openPorts().filter(p => deep.results.get(p)?.error);
+    return `
+        <div class="deep-counts">${severityPills(findings)}</div>
+        ${findings.length ? findingsList(findings) : ""}
+        ${failed.map(p => `<p class="deep-note"><b ${tt(`Port ${p}`)}</b> <span ${tt("could not be analyzed:")}</span> <span ${tt(deep.results.get(p).error)}</span></p>`).join("")}
+    `;
+}
+
+function paintServerReport() {
+    const el = document.getElementById("server-report");
+    if (!el) return;
+    const total = openPorts().length, pending = pendingPorts().length;
+    el.hidden = !total || (pending > 0 && !deep.all);
+    if (el.hidden) return;
+    if (pending) {
+        el.innerHTML = `
+            <h3 ${tt("Server report")}</h3>
+            <p class="deep-note" ${tt(`Analyzing ${total - pending + 1} of ${total}...`)}</p>
+            <div class="progress-container"><div class="progress-bar"></div></div>
+            <p class="deep-step" role="status" ${tt(deep.step)}</p>
+        `;
+        el.querySelector(".progress-bar").style.width = `${(total - pending) / total * 100}%`;
+        return;
+    }
+    el.innerHTML = `
+        <div class="findings-head">
+            <h3 ${tt("Server report")}</h3>
+            <button type="button" class="btn-primary" data-export>${icon("file-text")} <span ${tt("Export server report (PDF)")}</span></button>
+        </div>
+        ${serverSummary()}
+    `;
+}
+
+function serverReportReady() {
+    deep.all = false;
+    updatePortCount();
+    if (deep.printWhenDone) {
+        deep.printWhenDone = false;
+        printServerReport();
+    } else if (!deep.selected) {
+        document.getElementById("server-report").scrollIntoView({ block: "start" });
+    }
+}
+
+// Ports not analyzed yet are analyzed first, so the PDF is always complete.
+function exportServerReport() {
+    if (!pendingPorts().length) {
+        printServerReport();
+        return;
+    }
+    deep.printWhenDone = true;
+    analyzeAll();
+    document.getElementById("server-report").scrollIntoView({ block: "center" });
+}
+
+function serverReportHtml() {
+    const date = new Date().toLocaleString(document.documentElement.lang, { dateStyle: "long", timeStyle: "short" });
+    const cards = [...document.querySelectorAll("#results > .card-enterprise:not(#ports-card)")]
+        .filter(card => !card.querySelector(".skeleton-line"))
+        .map(card => `<section><h4>${card.querySelector("h3").outerHTML}</h4>${card.querySelector(".card-body").innerHTML}</section>`);
+    const listed = new Map();
+    const ports = openPorts();
+    return `
+        <header class="print-head">
+            <p>GFONSECA <b>Security</b></p>
+            <h1>${esc(currentTarget)}</h1>
+            <p>${esc(date)}</p>
+        </header>
+        <h2 ${tt("What to fix")}</h2>
+        ${serverSummary()}
+        <h2 ${tt("Exposed Ports")}</h2>
+        <table class="print-ports">${ports.map(p => {
+            const tile = document.getElementById(`port-${p}`);
+            const { report } = deep.results.get(p);
+            return `<tr><th>${esc(p)}</th><td>${tile.querySelector(".port-main").innerHTML}</td><td><div class="port-result">${report ? severityPills(report.findings) : ""}</div></td></tr>`;
+        }).join("")}</table>
+        ${document.getElementById("ports-ignored").innerHTML}
+        <h2 ${tt("Site and domain")}</h2>
+        <div class="deep-grid deep-grid--many">${cards.join("")}</div>
+        ${ports.filter(p => deep.results.get(p).report).map(p => {
+            const { report } = deep.results.get(p);
+            return `<h2><span ${tt(`Port ${p}`)}</span> <small>${esc(`${report.service} ${report.banner}`.trim())}</small></h2>${renderDeep(report, listed)}`;
+        }).join("")}
+    `;
+}
+
+// The browser's own print dialog saves the PDF. The report is built apart
+// from the page, which is put back as it was when the dialog closes.
+function printServerReport() {
     const root = document.documentElement;
     const { theme } = root.dataset;
     const { title } = document;
-    const closed = [...document.querySelectorAll("#deep-panel details:not([open])")];
-
-    document.getElementById("print-date").textContent =
-        new Date().toLocaleString(root.lang, { dateStyle: "long", timeStyle: "short" });
-    closed.forEach(d => { d.open = true; });
+    const report = document.createElement("div");
+    report.id = "print-report";
+    report.innerHTML = serverReportHtml();
+    report.querySelectorAll("[id]").forEach(el => el.removeAttribute("id"));
+    report.querySelectorAll("details").forEach(d => { d.open = true; });
+    document.body.append(report);
     root.dataset.theme = "light";
     document.body.dataset.print = "report";
-    document.title = `security-${currentTarget}-${deepReport.port}`; // suggested file name
+    document.title = `security-${currentTarget}`; // suggested file name
 
     window.addEventListener("afterprint", () => {
-        closed.forEach(d => { d.open = false; });
+        report.remove();
         root.dataset.theme = theme;
         delete document.body.dataset.print;
         document.title = title;
@@ -833,7 +973,7 @@ document.getElementById("results").addEventListener("click", (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
     if (btn.id === "copy-report") copyReport(btn);
-    else if (btn.id === "export-pdf") exportPDF();
+    else if ("export" in btn.dataset) exportServerReport();
     else if (btn.id === "deep-all") analyzeAll();
     else if (btn.classList.contains("btn-port")) selectPort(btn.dataset.port);
 });
