@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -114,6 +115,38 @@ func IsPublicAddr(addr netip.Addr) bool {
 type Target struct {
 	Host  string       // normalized hostname or IP literal
 	Addrs []netip.Addr // all public; never empty
+	pin   netip.Addr   // set by at
+}
+
+// at returns the target seen through one of its own addresses.
+func (t *Target) at(a netip.Addr) *Target {
+	c := *t
+	if slices.Contains(t.Addrs, a) {
+		c.pin = a
+	}
+	return &c
+}
+
+// otherAddrs returns the addresses besides the primary one.
+func (t *Target) otherAddrs() []netip.Addr {
+	out := []netip.Addr{}
+	for _, a := range t.Addrs {
+		if a != t.PrimaryAddr() {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// hasIPv6 reports whether this machine has a route to the IPv6 internet.
+// Connecting a UDP socket only consults the routing table.
+func hasIPv6() bool {
+	conn, err := net.Dial("udp6", "[2606:4700:4700::1111]:53")
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
 }
 
 // IsIP reports whether the user supplied an IP literal instead of a name.
@@ -158,11 +191,17 @@ func ResolveTarget(ctx context.Context, raw string) (*Target, error) {
 			out = append(out, a)
 		}
 	}
+	// DNS rotates its answers: a fixed order keeps the scan and the deep
+	// analyses on the same machine.
+	slices.SortFunc(out, netip.Addr.Compare)
 	return &Target{Host: host, Addrs: out}, nil
 }
 
 // PrimaryAddr prefers IPv4, which is what the scanner and geo lookup expect.
 func (t *Target) PrimaryAddr() netip.Addr {
+	if t.pin.IsValid() {
+		return t.pin
+	}
 	for _, a := range t.Addrs {
 		if a.Is4() {
 			return a

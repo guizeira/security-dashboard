@@ -215,11 +215,35 @@ async function lookup() {
 
     activeEventSource.addEventListener("port", (event) => {
         const port = JSON.parse(event.data);
-        if (!/^\d+$/.test(String(port.port)) || document.getElementById(`port-${port.port}`)) return;
-        const next = [...portsGrid.children].find(el => Number(el.dataset.port) > Number(port.port));
+        if (/^\d+$/.test(String(port.port))) addTile(port);
+    });
+
+    // UDP services arrive already analyzed.
+    activeEventSource.addEventListener("udp", (event) => {
+        const { report, ...port } = JSON.parse(event.data);
+        if (session !== deep || !/^\d+$/.test(String(port.port))) return;
+        port.port = report.port = `${port.port}/udp`;
+        report.udp = true;
+        session.results.set(port.port, { report });
+        addTile(port);
+        paintTiles();
+    });
+
+    const addTile = (port) => {
+        if (document.getElementById(`port-${port.port}`)) return;
+        const next = [...portsGrid.querySelectorAll(".port-tile")].find(el => parseInt(el.dataset.port, 10) > parseInt(port.port, 10));
         if (next) next.insertAdjacentHTML("beforebegin", portTile(port));
         else portsGrid.insertAdjacentHTML("beforeend", portTile(port));
         updatePortCount();
+    };
+
+    activeEventSource.addEventListener("addresses", (event) => {
+        const { scanned, skipped, ipv6 } = JSON.parse(event.data);
+        const noIPv6 = !ipv6 && skipped.some(a => a.includes(":"));
+        document.getElementById("ports-addresses").innerHTML = `
+            <span ${tt("Addresses checked:")}</span> <span class="port-version">${esc(scanned.join(", "))}</span>
+            ${skipped.length ? `<br><span ${tt(noIPv6 ? "Not checked, because the scanner has no IPv6 connection:" : "Not checked:")}</span> <span class="port-version">${esc(skipped.join(", "))}</span>` : ""}
+        `;
     });
 
     let edgeName = "";
@@ -253,6 +277,7 @@ async function lookup() {
         deep.ready = true;
         deep.failed = !completed;
         pumpDeep();
+        paintServerReport(); // nothing left to analyze when only UDP answered
     };
     activeEventSource.addEventListener("done", () => scanEnded(true));
     activeEventSource.addEventListener("scan-error", () => scanEnded(false));
@@ -443,20 +468,27 @@ function portsCard() {
                 <div id="ports-grid" class="ports-grid"></div>
                 <div id="deep-panel" class="deep-panel" hidden></div>
                 <div id="ports-ignored"></div>
+                <p id="ports-addresses" class="ports-addresses"></p>
                 <section id="server-report" class="server-report" hidden></section>
             </div>
         </div>
     `;
 }
 
+function portLabel(port) {
+    const [number, udp] = String(port).split("/");
+    return esc(number) + (udp ? "<small>UDP</small>" : "");
+}
+
 function portTile(p) {
     return `
-        <div class="port-tile${p.status === "restricted" ? " is-restricted" : ""}" id="port-${esc(p.port)}" data-port="${esc(p.port)}">
-            <span class="port-big">${esc(p.port)}</span>
+        <div class="port-tile${p.status === "restricted" ? " is-restricted" : ""}" id="port-${esc(p.port)}" data-port="${esc(p.port)}" data-addr="${esc(p.addr)}">
+            <span class="port-big">${portLabel(p.port)}</span>
             <div class="port-main">
             ${p.status === "restricted" ? `<span class="port-service" ${tt("Restricted service")}</span>` : p.service ? `<span class="port-service">${esc(p.service)}</span>` : `<span class="port-service" ${tt("Unknown service")}</span>`}
             ${p.version ? `<span class="port-version">${esc(p.version)}</span>` : ""}
             ${p.note ? `<span class="port-note" ${tt(p.note)}</span>` : ""}
+            ${p.extra ? `<span class="port-note" ${tt(`Open only on the address ${p.addr}. Check that the firewall covers it too.`)}</span>` : ""}
             ${p.risk ? `<span class="port-note" ${tt(p.risk)}</span>` : ""}
             </div>
             <div class="port-result"></div>
@@ -590,7 +622,8 @@ function pumpDeep() {
 }
 
 function runDeep(session, port, attempt) {
-    const source = new EventSource(`/api/deep-scan?target=${encodeURIComponent(currentTarget)}&port=${encodeURIComponent(port)}`);
+    const { addr } = document.getElementById(`port-${port}`).dataset;
+    const source = new EventSource(`/api/deep-scan?target=${encodeURIComponent(currentTarget)}&port=${encodeURIComponent(port)}&addr=${encodeURIComponent(addr)}`);
     session.source = source;
     let finished = false;
     const finish = (result) => {
@@ -680,10 +713,10 @@ function renderDeep(r, listed) {
     return `
         ${r.edge ? `<p class="deep-note" ${tt("This port is behind Cloudflare: TLS results describe the edge, and the server software is only visible if the site discloses it.")}</p>` : ""}
         <div class="deep-grid${sections.length > 3 ? " deep-grid--many" : ""}">${sections.join("")}</div>
-        <h4 class="software-title" ${tt("Software and known vulnerabilities")}</h4>
+        ${r.udp ? "" : `<h4 class="software-title" ${tt("Software and known vulnerabilities")}</h4>
         ${r.products.length
             ? r.products.map(p => renderProduct(p, r.port, listed)).join("")
-            : `<p class="deep-note" ${tt("No exact software version is disclosed, so CVEs cannot be checked. This does not mean there are none.")}</p>`}
+            : `<p class="deep-note" ${tt("No exact software version is disclosed, so CVEs cannot be checked. This does not mean there are none.")}</p>`}`}
     `;
 }
 
@@ -739,15 +772,17 @@ function renderProduct(p, port, listed) {
         return `<div class="deep-product">${head}<p class="deep-note" ${tt(`Same software as port ${listed.get(key)}: the CVEs are listed there.`)}</p></div>`;
     }
     listed?.set(key, port);
+    const checked = p.package
+        ? `<p class="deep-note"><span ${tt("Checked against the distribution package:")}</span> ${esc(p.package)}. <span ${tt(`${p.patched} CVE${p.patched === 1 ? "" : "s"} already fixed by it ${p.patched === 1 ? "was" : "were"} left out.`)}</span></p>` : "";
     if (!p.total) {
-        return `<div class="deep-product">${head}<p class="deep-note" ${tt("No CVE in NVD lists this version.")}</p></div>`;
+        return `<div class="deep-product">${head}${checked || `<p class="deep-note" ${tt("No CVE in NVD lists this version.")}</p>`}</div>`;
     }
     const top = p.cves.slice(0, 5), rest = p.cves.slice(5);
     return `
         <div class="deep-product">
             ${head}
-            <p class="deep-note" ${tt("Potential matches by version, not confirmed by exploitation." + (p.distro
-                ? " This is probably a Linux distribution package: fixes are often backported without changing the version, so check the distro advisory." : ""))}</p>
+            ${checked || `<p class="deep-note" ${tt("Potential matches by version, not confirmed by exploitation." + (p.distro
+                ? " This is probably a Linux distribution package: fixes are often backported without changing the version, so check the distro advisory." : ""))}</p>`}
             <ul class="cve-list">${top.map(renderCVE).join("")}</ul>
             ${rest.length ? `
                 <details class="cve-more">
@@ -875,9 +910,10 @@ function serverReportHtml() {
         <table class="print-ports">${ports.map(p => {
             const tile = document.getElementById(`port-${p}`);
             const { report } = deep.results.get(p);
-            return `<tr><th>${esc(p)}</th><td>${tile.querySelector(".port-main").innerHTML}</td><td><div class="port-result">${report ? severityPills(report.findings) : ""}</div></td></tr>`;
+            return `<tr><th>${portLabel(p)}</th><td>${tile.querySelector(".port-main").innerHTML}</td><td><div class="port-result">${report ? severityPills(report.findings) : ""}</div></td></tr>`;
         }).join("")}</table>
         ${document.getElementById("ports-ignored").innerHTML}
+        <p class="ports-addresses">${document.getElementById("ports-addresses").innerHTML}</p>
         <h2 ${tt("Site and domain")}</h2>
         <div class="deep-grid deep-grid--many">${cards.join("")}</div>
         ${ports.filter(p => deep.results.get(p).report).map(p => {

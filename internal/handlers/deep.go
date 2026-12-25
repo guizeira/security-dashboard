@@ -15,6 +15,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"net/netip"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -58,6 +59,8 @@ type productReport struct {
 	Distro  bool           `json:"distro"`
 	Life    *lifecycle     `json:"life"`
 	FixedIn string         `json:"fixed_in"` // covers every CVE with a known fix
+	Package string         `json:"package"`  // distribution package the CVEs were checked against
+	Patched int            `json:"patched"`  // CVEs that package already fixes, left out
 }
 
 // reportCheck is one protocol-specific line of the report.
@@ -108,6 +111,9 @@ func StreamDeep(c *fiber.Ctx) error {
 	t, err := ResolveTarget(c.UserContext(), c.Query("target"))
 	if err != nil {
 		return SSEError(c, err.Error())
+	}
+	if a, err := netip.ParseAddr(c.Query("addr")); err == nil {
+		t = t.at(a) // ignored unless the name resolves to it
 	}
 	client := ClientIP(c)
 	if err := scans.acquire(client); err != nil {
@@ -176,6 +182,7 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 	var ssh *sshAlgorithms
 	var ftp *ftpInfo
 	scheme, distro := "", false
+	disclosed := []string{}     // may name the distribution package
 	detected, product := "", "" // as nmap reports them, for the exposure
 
 	if r.Edge {
@@ -203,6 +210,7 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 		}
 		r.Banner = strings.Join(strings.Fields(s.Product+" "+s.Version+" "+s.ExtraInfo), " ")
 		distro = isDistroBuild(r.Banner + " " + s.OSType)
+		disclosed = append(disclosed, s.Version)
 		for _, cpe := range s.CPEs {
 			if p, ok := productFromCPE(cpe); ok {
 				products = addProduct(products, p)
@@ -241,8 +249,11 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 			}
 			r.Checks = db.checks()
 			add(db.findings()...)
-			if db.Version != "" && len(products) == 0 {
-				products = addProduct(products, Product{Vendor: kind, Name: kind, Version: db.Version})
+			disclosed = append(disclosed, db.Version)
+			if len(products) == 0 {
+				if p, ok := productFromDB(kind, db.Version); ok {
+					products = addProduct(products, p)
+				}
 			}
 		case s.Name == "redis":
 			step("Checking Redis authentication...")
@@ -274,6 +285,7 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 			if ssh, err = probeSSH(ctx, t, port); err != nil {
 				log.Printf("deep ssh %s:%d: %v", t.Host, port, err)
 			} else {
+				disclosed = append(disclosed, ssh.Ident)
 				add(sshFindings(ssh)...)
 			}
 		}
@@ -306,6 +318,7 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 			if r.Banner == "" {
 				r.Banner = server
 			}
+			disclosed = append(disclosed, h.Header.Get("X-Powered-By"))
 			for _, p := range productsFromHTTP(h) {
 				products = addProduct(products, p)
 			}
@@ -338,10 +351,10 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 	}
 	for _, p := range products {
 		step("Searching CVEs for " + displayName(p) + "...")
-		pr := buildProductReport(ctx, p, ssh)
+		pr := buildProductReport(ctx, p, ssh, disclosed)
 		// OpenSSH nearly always comes from the distribution, and Red Hat
 		// builds do not say so in the banner.
-		pr.Distro = (distro || p.Name == "openssh") && !p.Client
+		pr.Distro = (distro || pr.Package != "" || p.Name == "openssh") && !p.Client
 		add(productFindings(pr)...)
 		r.Products = append(r.Products, pr)
 	}
@@ -349,7 +362,7 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 	return r, nil
 }
 
-func buildProductReport(ctx context.Context, p Product, ssh *sshAlgorithms) productReport {
+func buildProductReport(ctx context.Context, p Product, ssh *sshAlgorithms, disclosed []string) productReport {
 	pr := productReport{Product: p, CVEs: []CVE{}, Counts: map[string]int{}, Life: lookupLifecycle(ctx, p)}
 	list, err := cves.Lookup(ctx, p)
 	if err != nil {
@@ -357,14 +370,31 @@ func buildProductReport(ctx context.Context, p Product, ssh *sshAlgorithms) prod
 		pr.Error = "CVE database unavailable, try again in a minute"
 		return pr
 	}
+	var status distroStatus
+	if pkg, ok := findDistroPackage(p, disclosed); ok && !p.Client && len(list) > 0 {
+		// Without an answer the CVEs stay as unconfirmed matches.
+		if status, err = distros.Lookup(ctx, pkg); err != nil {
+			log.Printf("distro lookup %s: %v", pkg.label(), err)
+		} else {
+			pr.Package = pkg.label()
+		}
+	}
 	for _, c := range list {
 		// The handshake shows the countermeasure, whatever the version says.
 		if c.ID == "CVE-2023-48795" && ssh != nil && !ssh.terrapin() {
 			continue
 		}
+		if pr.Package != "" {
+			fixed, affected := status.Affected[c.ID]
+			if status.Known[c.ID] && !affected {
+				pr.Patched++
+				continue
+			}
+			c.FixedIn = fixed // upstream versions do not apply to the package
+		}
 		pr.Total++
 		pr.Counts[c.Severity]++
-		if c.FixedIn != "" && (pr.FixedIn == "" || compareVersions(c.FixedIn, pr.FixedIn) > 0) {
+		if pr.Package == "" && c.FixedIn != "" && (pr.FixedIn == "" || compareVersions(c.FixedIn, pr.FixedIn) > 0) {
 			pr.FixedIn = c.FixedIn
 		}
 		pr.CVEs = append(pr.CVEs, c)
@@ -463,8 +493,22 @@ func productFromCPE(cpe string) (Product, bool) {
 	return newProduct(f[1], f[2], f[3])
 }
 
-func newProduct(vendor, name, version string) (Product, bool) {
+// buildSuffixRe matches what packagers append to the upstream version, as in
+// 7.4.3-4ubuntu2.24, 5.7.33-0ubuntu0.18.04.1-log or 10.6.18-mariadb-cll-lve.
+var buildSuffixRe = regexp.MustCompile(`-(?:\d+[\w.+~]*(?:ubuntu|deb)|mariadb|log|community|cll).*$`)
+
+// productFromDB reads the version a MySQL-compatible server announces.
+func productFromDB(kind, version string) (Product, bool) {
 	version = strings.ToLower(version)
+	if strings.Contains(version, "mariadb") {
+		// Old clients expect the 5.5.5- prefix.
+		return newProduct("mariadb", "mariadb", strings.TrimPrefix(version, "5.5.5-"))
+	}
+	return newProduct(kind, kind, version)
+}
+
+func newProduct(vendor, name, version string) (Product, bool) {
+	version = buildSuffixRe.ReplaceAllString(strings.ToLower(version), "")
 	if a, ok := cpeAliases[vendor+":"+name]; ok {
 		vendor, name = a[0], a[1]
 	}
@@ -484,7 +528,7 @@ func addProduct(list []Product, p Product) []Product {
 }
 
 var (
-	headerProductRe = regexp.MustCompile(`([A-Za-z][A-Za-z_-]*)/(\d[0-9A-Za-z.\-]*)`)
+	headerProductRe = regexp.MustCompile(`([A-Za-z][A-Za-z_-]*)/(\d[0-9A-Za-z.+~\-]*)`)
 	generatorRe     = regexp.MustCompile(`(?i)<meta[^>]+name=["']generator["'][^>]+content=["'](wordpress|drupal|joomla!?)\s+([0-9.]+)`)
 )
 

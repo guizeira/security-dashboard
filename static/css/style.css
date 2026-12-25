@@ -599,6 +599,9 @@ main { flex: 1; overflow-x: clip; }
 [data-worst="high"] .port-big { background: var(--high-soft); color: var(--high); }
 [data-worst="critical"] .port-big { background: var(--critical); color: #fff; }
 
+.port-big small { display: block; font-size: 11px; line-height: 1.2; }
+.ports-addresses { padding: 10px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.ports-addresses:empty { display: none; }
 .btn-port .icon { transition: transform .2s; }
 .is-done.is-selected .btn-port .icon { transform: rotate(180deg); }
 

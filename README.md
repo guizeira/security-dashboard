@@ -228,6 +228,12 @@ go run .
 
 **Second pass:** ports the fast scan did not see are tried again, and a port that connects but closes without answering is shown as restricted.
 
+**Distribution packages:** when a service discloses its Ubuntu or Debian package, CVEs that package already fixes are removed, using [OSV](https://osv.dev).
+
+**All addresses:** ports open on only one of the addresses of a name are pointed out. IPv6 is included when the host running the scanner has it.
+
+**UDP:** DNS, SNMP, NTP, memcached, NetBIOS, LDAP, RPC, IPMI, SSDP and mDNS are asked in their own protocol.
+
 **Exposure:** the risk follows the service that answered, not the port number.
 
 **Cloudflare targets:** the edge accepts TCP on 13 ports for every site, so those are only reported when an HTTP request reaches a live service.

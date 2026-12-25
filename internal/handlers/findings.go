@@ -266,13 +266,19 @@ func productFindings(p productReport) []Finding {
 		return out
 	}
 
-	kev, worst := 0, "low"
+	kev, worst, updates := 0, "low", 0
 	for _, c := range p.CVEs {
 		if c.Conditional {
 			continue
 		}
 		if c.KEV {
 			kev++
+		}
+		if p.Package != "" {
+			if c.FixedIn == "" {
+				continue // the distribution has no fix, often because it rates the flaw as minor
+			}
+			updates++
 		}
 		if s := strings.ToLower(c.Severity); severityRank[s] < severityRank[worst] {
 			if _, known := severityRank[s]; known {
@@ -291,7 +297,17 @@ func productFindings(p productReport) []Finding {
 		}
 		detail = fmt.Sprintf("%d known to be exploited in the wild. ", kev) + detail
 	}
-	if p.Distro {
+	switch {
+	case updates > 0:
+		detail = strings.TrimSuffix(detail, "Matched by version, not tested.") + fmt.Sprintf("%d fixed by a newer package of the distribution.", updates)
+		upgrade = "Install pending system updates."
+	case p.Package != "":
+		if severityRank[worst] < severityRank["medium"] {
+			worst = "medium"
+		}
+		detail = strings.TrimSuffix(detail, "Matched by version, not tested.") + "The distribution has not released fixes for them."
+		upgrade = "Follow the distribution's security advisories."
+	case p.Distro:
 		// Backported fixes keep the version number, so stay cautious.
 		if severityRank[worst] < severityRank["medium"] {
 			worst = "medium"

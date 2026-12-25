@@ -16,6 +16,7 @@ import (
 // sshAlgorithms is what a server offers in its first handshake message,
 // which is sent in clear text before any authentication.
 type sshAlgorithms struct {
+	Ident   string // "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10"
 	Kex     []string
 	HostKey []string
 	Ciphers []string
@@ -39,12 +40,14 @@ func probeSSH(ctx context.Context, t *Target, port int) (*sshAlgorithms, error) 
 // readKexInit parses the identification line and SSH_MSG_KEXINIT (RFC 4253).
 func readKexInit(r io.Reader) (*sshAlgorithms, error) {
 	br := bufio.NewReader(io.LimitReader(r, 64<<10))
+	ident := ""
 	for i := 0; ; i++ { // servers may send text lines before the version
 		line, err := br.ReadString('\n')
 		if err != nil {
 			return nil, err
 		}
 		if strings.HasPrefix(line, "SSH-") {
+			ident = clip(strings.TrimSpace(line), 200)
 			break
 		}
 		if i > 20 {
@@ -81,7 +84,8 @@ func readKexInit(r io.Reader) (*sshAlgorithms, error) {
 		rest = rest[4+n:]
 	}
 	return &sshAlgorithms{
-		Kex: lists[0], HostKey: lists[1],
+		Ident: ident,
+		Kex:   lists[0], HostKey: lists[1],
 		Ciphers: lists[3], MACs: lists[5], // server to client
 	}, nil
 }

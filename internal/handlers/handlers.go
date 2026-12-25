@@ -296,6 +296,8 @@ type portResult struct {
 	Version string `json:"version"`
 	Note    string `json:"note,omitempty"`
 	Risk    string `json:"risk,omitempty"`
+	Addr    string `json:"addr"`            // where it was found
+	Extra   bool   `json:"extra,omitempty"` // open only there, not on the primary address
 }
 
 // sseWriter serialises events from several goroutines and remembers the
@@ -347,6 +349,10 @@ func StreamScan(c *fiber.Ctx) error {
 		return SSEError(c, err.Error())
 	}
 
+	ipv6 := hasIPv6()
+	if t.PrimaryAddr().Is6() && !ipv6 {
+		return SSEError(c, "this address is IPv6 and the scanner has no IPv6 connection")
+	}
 	addr := t.PrimaryAddr().String()
 	log.Printf("scan start client=%s target=%s addr=%s", client, t.Host, addr)
 
@@ -364,6 +370,9 @@ func StreamScan(c *fiber.Ctx) error {
 			if n, err := strconv.Atoi(p.Port); err == nil {
 				e, _ := serviceExposure(n, p.Service, p.Version)
 				p.Risk = e.Message
+			}
+			if p.Addr == "" {
+				p.Addr = addr
 			}
 			portsMu.Lock()
 			openPorts = append(openPorts, p)
@@ -396,6 +405,35 @@ func StreamScan(c *fiber.Ctx) error {
 					portsMu.Unlock()
 				}()
 			}
+		}
+
+		// UDP needs no second analysis: the answer already tells everything.
+		if !proxied {
+			edge.Add(1)
+			go func() {
+				defer edge.Done()
+				scanUDP(ctx, t, func(s udpService, r *udpResult) {
+					b, _ := json.Marshal(fiber.Map{
+						"port": strconv.Itoa(s.Port), "service": s.Name, "version": r.Greeting, "addr": addr,
+						"report": deepReport{
+							Port: s.Port, Service: s.Name, Greeting: r.Greeting, Checks: r.Checks,
+							Findings: append([]Finding{}, r.Findings...), Products: []productReport{},
+						},
+					})
+					_ = out.send("udp", string(b))
+				})
+			}()
+		}
+
+		// The other addresses of the name are often forgotten by the firewall.
+		others, skipped := scannableAddrs(t, ipv6)
+		otherOpen := make([][]string, len(others))
+		for i, a := range others {
+			edge.Add(1)
+			go func() {
+				defer edge.Done()
+				otherOpen[i] = connectable(ctx, t.at(a), strings.Split(ports, ","))
+			}()
 		}
 
 		found := map[string]bool{}
@@ -447,7 +485,8 @@ func StreamScan(c *fiber.Ctx) error {
 				switch {
 				case found[p]:
 				case restricted:
-					report(portResult{Port: p, Status: "restricted", Service: "tcpwrapped", Note: "Open, but it closes the connection without answering. It may accept only certain addresses."})
+					report(portResult{Port: p, Status: "restricted", Service: "tcpwrapped", Note: restrictedNote})
+					found[p] = true
 				default:
 					portsMu.Lock()
 					unconfirmed = append(unconfirmed, p)
@@ -456,6 +495,12 @@ func StreamScan(c *fiber.Ctx) error {
 			}
 		}
 		edge.Wait()
+
+		if waitErr == nil && out.err == nil {
+			for i, a := range others {
+				scanOther(ctx, t.at(a), otherOpen[i], found, report)
+			}
+		}
 
 		switch {
 		case out.err != nil:
@@ -477,6 +522,10 @@ func StreamScan(c *fiber.Ctx) error {
 		})
 		u, _ := json.Marshal(unconfirmed)
 		_ = out.send("unconfirmed", string(u))
+		if !proxied && len(t.Addrs) > 1 {
+			b, _ := json.Marshal(fiber.Map{"scanned": append([]netip.Addr{t.PrimaryAddr()}, others...), "skipped": skipped, "ipv6": ipv6})
+			_ = out.send("addresses", string(b))
+		}
 		b, _ := json.Marshal(openPorts)
 		_ = out.send("result", string(b))
 		_ = out.send("progress", "100")
@@ -487,7 +536,67 @@ func StreamScan(c *fiber.Ctx) error {
 	return nil
 }
 
-const maxSilentPorts = 10
+const (
+	maxSilentPorts = 10
+	maxOtherAddrs  = 3
+)
+
+// scannableAddrs splits the other addresses of the target into those worth
+// scanning and those left out.
+func scannableAddrs(t *Target, ipv6 bool) (scan, skipped []netip.Addr) {
+	scan, skipped = []netip.Addr{}, []netip.Addr{}
+	if isCloudflare(t.PrimaryAddr()) {
+		return scan, skipped // the edge is the same on all of them
+	}
+	for _, a := range t.otherAddrs() {
+		if len(scan) < maxOtherAddrs && !isCloudflare(a) && (a.Is4() || ipv6) {
+			scan = append(scan, a)
+		} else {
+			skipped = append(skipped, a)
+		}
+	}
+	return scan, skipped
+}
+
+// scanOther reports the ports that are open on this address but were not on
+// the ones before it.
+func scanOther(ctx context.Context, t *Target, open []string, found map[string]bool, report func(portResult)) {
+	addr := t.PrimaryAddr().String()
+	extra := []string{}
+	for _, p := range open {
+		if !found[p] {
+			extra = append(extra, p)
+		}
+	}
+	if len(extra) == 0 {
+		return
+	}
+	silent := []string{}
+	err := scanPorts(ctx, t, strings.Join(extra, ","), func(p portResult) {
+		if p.Service == "tcpwrapped" {
+			silent = append(silent, p.Port)
+			return
+		}
+		if found[p.Port] {
+			return
+		}
+		found[p.Port] = true
+		p.Addr, p.Extra = addr, true
+		report(p)
+	}, func(string) {}, "--max-retries", "2", "--host-timeout", "30s")
+	if err != nil {
+		log.Printf("nmap %s at %s: %v", t.Host, addr, err)
+	}
+	if len(silent) > maxSilentPorts {
+		return // a firewall answering for every port
+	}
+	for _, p := range silent {
+		found[p] = true
+		report(portResult{Port: p, Status: "restricted", Service: "tcpwrapped", Addr: addr, Extra: true, Note: restrictedNote})
+	}
+}
+
+const restrictedNote = "Open, but it closes the connection without answering. It may accept only certain addresses."
 
 // scanPorts runs nmap with version detection. It scans the validated IP, never
 // the hostname, so a DNS change cannot redirect it to an internal address.
