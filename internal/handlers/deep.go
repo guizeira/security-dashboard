@@ -251,6 +251,19 @@ func deepScan(ctx context.Context, t *Target, port int, full bool, step func(str
 			if mail.Implicit {
 				scheme = "tls" // inspect the certificate and TLS versions
 			}
+		case dbKind(s.Name) != "":
+			step("Checking database access...")
+			kind := dbKind(s.Name)
+			db, err := probeDB(ctx, t, port, kind)
+			if err != nil {
+				log.Printf("deep db %s:%d: %v", t.Host, port, err)
+				break
+			}
+			r.Checks = db.checks()
+			add(db.findings()...)
+			if db.Version != "" && len(products) == 0 {
+				products = addProduct(products, Product{Vendor: kind, Name: kind, Version: db.Version})
+			}
 		case s.Name == "redis":
 			step("Checking Redis authentication...")
 			rd, err := probeRedis(ctx, t, port)
@@ -317,6 +330,7 @@ func deepScan(ctx context.Context, t *Target, port int, full bool, step func(str
 			} else {
 				r.Headers = checkHeaders(h.Header, scheme == "https")
 				add(httpFindings(h, t.Host, scheme == "https", r.Headers)...)
+				add(esFinding(h)...)
 			}
 		}
 	}

@@ -201,6 +201,7 @@ const I18n = (() => {
         "Checking FTP logins and encryption...": "Verificando logins e criptografia do FTP...",
         "Checking mail encryption...": "Verificando a criptografia do e-mail...",
         "Checking Redis authentication...": "Verificando a autenticação do Redis...",
+        "Checking database access...": "Verificando o acesso ao banco de dados...",
         "Reading SSH algorithms...": "Lendo os algoritmos do SSH...",
         "Inspecting HTTP response...": "Inspecionando a resposta HTTP...",
         "Testing TLS versions, ciphers and certificate...": "Testando versões de TLS, cifras e certificado...",
@@ -348,6 +349,18 @@ const I18n = (() => {
         "Redis reachable without authentication": "Redis acessível sem autenticação",
         "The datastore answered a command with no password, so anyone who reaches this port can read, change or delete every key, and often run commands on the host.": "O banco respondeu a um comando sem senha, então qualquer um que alcance esta porta pode ler, alterar ou apagar todas as chaves e, muitas vezes, executar comandos no servidor.",
         "Set requirepass (or ACLs), keep protected-mode on, and allow only trusted addresses by firewall.": "Defina requirepass (ou ACLs), mantenha o protected-mode ativo e libere apenas endereços confiáveis no firewall.",
+
+        // Databases (MySQL/PostgreSQL/MongoDB/Elasticsearch)
+        "MySQL without encryption in transit": "MySQL sem criptografia em trânsito",
+        "PostgreSQL without encryption in transit": "PostgreSQL sem criptografia em trânsito",
+        "The server does not offer TLS, so logins and query data cross the network in clear text for anyone on the path.": "O servidor não oferece TLS, então o login e os dados das consultas passam pela rede em texto claro para qualquer um no caminho.",
+        "Enable TLS on the database and require encrypted connections from clients.": "Ative o TLS no banco e exija conexões criptografadas dos clientes.",
+        "MongoDB reachable without authentication": "MongoDB acessível sem autenticação",
+        "The server ran an administrative command with no credentials, so anyone who reaches this port can read and change every database.": "O servidor executou um comando administrativo sem credenciais, então qualquer um que alcance esta porta pode ler e alterar todos os bancos.",
+        "Enable access control (security.authorization: enabled), create users, and allow only trusted addresses by firewall.": "Ative o controle de acesso (security.authorization: enabled), crie usuários e libere apenas endereços confiáveis no firewall.",
+        "Elasticsearch reachable without authentication": "Elasticsearch acessível sem autenticação",
+        "The cluster answered an unauthenticated request with its node and version details, so its indexes can likely be read and changed by anyone who reaches this port.": "O cluster respondeu a uma requisição sem autenticação com os detalhes do nó e da versão, então seus índices provavelmente podem ser lidos e alterados por qualquer um que alcance esta porta.",
+        "Enable the security features (authentication and TLS), and allow only trusted addresses by firewall.": "Ative os recursos de segurança (autenticação e TLS) e libere apenas endereços confiáveis no firewall.",
 
         // Software
         "Upgrade to a supported release.": "Atualize para uma versão com suporte.",
