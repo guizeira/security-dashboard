@@ -447,10 +447,7 @@ function portsCard() {
 function portTile(p) {
     return `
         <div class="port-tile" id="port-${esc(p.port)}" data-port="${esc(p.port)}">
-            <div class="port-top">
-                <span class="port-big">${esc(p.port)}</span>
-                <span class="port-live"><span class="status-dot"></span><span ${tt("Online")}</span></span>
-            </div>
+            <span class="port-big">${esc(p.port)}</span>
             <div class="port-main">
             ${p.service ? `<span class="port-service">${esc(p.service)}</span>` : `<span class="port-service" ${tt("Unknown service")}</span>`}
             ${p.version ? `<span class="port-version">${esc(p.version)}</span>` : ""}
@@ -458,7 +455,7 @@ function portTile(p) {
             ${p.risk ? `<span class="port-note" ${tt(p.risk)}</span>` : ""}
             </div>
             <div class="port-result"></div>
-            <button type="button" class="btn-port" data-port="${esc(p.port)}" aria-controls="deep-panel">
+            <button type="button" class="btn-port" data-port="${esc(p.port)}" aria-controls="deep-panel" aria-expanded="false">
                 ${icon("scan-search")}<span ${tt("Deep analysis")}</span>
             </button>
         </div>
@@ -488,15 +485,23 @@ function paintTiles() {
         const port = tile.dataset.port;
         const result = deep.results.get(port);
         const running = deep.running === port;
+        const done = Boolean(result && !result.error);
+        const selected = deep.selected === port;
         const label = running ? "Analyzing..."
             : deep.queue.includes(port) ? (deep.ready ? "Queued" : "Starts after the scan")
-            : result ? (result.error ? "Try again" : "View report")
+            : result ? (result.error ? "Try again" : selected ? "Close report" : "View report")
             : "Deep analysis";
-        tile.classList.toggle("is-selected", deep.selected === port);
+        tile.classList.toggle("is-selected", selected);
         tile.classList.toggle("is-running", running);
-        tile.classList.toggle("is-done", Boolean(result && !result.error));
-        setText(tile.querySelector(".btn-port span"), label);
-        tile.querySelector(".port-result").innerHTML = result && !result.error ? severityPills(result.report.findings) : "";
+        tile.classList.toggle("is-done", done);
+        // The port number takes the color of the worst finding.
+        if (done) tile.dataset.worst = SEVERITIES.find(s => result.report.findings.some(f => f.severity === s)) || "none";
+        else delete tile.dataset.worst;
+        const btn = tile.querySelector(".btn-port");
+        btn.setAttribute("aria-expanded", String(selected));
+        btn.querySelector("use").setAttribute("href", `/static/icons.svg#${done ? "chevron-down" : "scan-search"}`);
+        setText(btn.querySelector("span"), label);
+        tile.querySelector(".port-result").innerHTML = done ? severityPills(result.report.findings) : "";
     });
     updatePortCount();
 }
@@ -504,7 +509,12 @@ function paintTiles() {
 function paintPanel() {
     const panel = document.getElementById("deep-panel");
     const port = deep.selected;
-    if (!panel || !port) return;
+    if (!panel) return;
+    panel.hidden = !port;
+    if (!port) return;
+    // The report opens right below its port.
+    const tile = document.getElementById(`port-${port}`);
+    if (tile.nextElementSibling !== panel) tile.after(panel);
     const result = deep.results.get(port);
     let html;
     if (result) {
@@ -518,17 +528,22 @@ function paintPanel() {
             <div class="skeleton-line short"></div>
         `;
     }
-    panel.hidden = false;
-    panel.innerHTML = `<h3 class="deep-title" ${tt(`Port ${port}`)}</h3>${html}`;
+    panel.innerHTML = html;
 }
 
 function selectPort(port) {
-    deep.selected = port;
     const result = deep.results.get(port);
+    if (deep.selected === port && result && !result.error) {
+        deep.selected = null; // second click closes the report
+        paintTiles();
+        paintPanel();
+        return;
+    }
+    deep.selected = port;
     if (result?.error) deep.results.delete(port); // retry
     enqueueDeep([port]);
     paintPanel();
-    document.getElementById("deep-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    document.getElementById(`port-${port}`).scrollIntoView({ block: "start" });
 }
 
 function analyzeAll() {
@@ -628,8 +643,8 @@ function renderDeep(r) {
     return `
         ${renderFindings(r.findings)}
         ${r.edge ? `<p class="deep-note" ${tt("This port is behind Cloudflare: TLS results describe the edge, and the server software is only visible if the site discloses it.")}</p>` : ""}
-        <div class="deep-grid">${sections.join("")}</div>
-        <h4 ${tt("Software and known vulnerabilities")}</h4>
+        <div class="deep-grid${sections.length > 3 ? " deep-grid--many" : ""}">${sections.join("")}</div>
+        <h4 class="software-title" ${tt("Software and known vulnerabilities")}</h4>
         ${r.products.length
             ? r.products.map(renderProduct).join("")
             : `<p class="deep-note" ${tt("No exact software version is disclosed, so CVEs cannot be checked. This does not mean there are none.")}</p>`}
@@ -637,15 +652,14 @@ function renderDeep(r) {
 }
 
 function renderFindings(findings) {
-    if (!findings.length) {
-        return `<p class="deep-ok" ${tt("Nothing to fix was found in these checks.")}</p>`;
-    }
-    return `
+    const head = `
         <div class="findings-head">
-            <h4 ${tt("What to fix")}</h4>
-            <div class="deep-counts">${severityPills(findings)}</div>
+            <h4 ${tt(findings.length ? "What to fix" : "Nothing to fix was found in these checks.")}</h4>
             <button type="button" class="btn-deep" id="copy-report" ${tt("Copy report")}</button>
-        </div>
+        </div>`;
+    if (!findings.length) return head;
+    return `
+        ${head}
         <ul class="findings">${findings.map(f => `
             <li class="finding">
                 <span class="pill sev-${SEVERITIES.includes(f.severity) ? f.severity : "low"}" ${tt(f.severity)}</span>
@@ -653,8 +667,8 @@ function renderFindings(findings) {
                     <strong ${tt(f.title)}</strong>
                     ${f.confirmed ? "" : `<span class="pill" ${tip("Inferred from the disclosed version, not tested")} ${tt("By version")}</span>`}
                     <p ${tt(f.detail)}</p>
-                    <p class="finding-fix" ${tt(f.fix)}</p>
                 </div>
+                <div class="finding-fix"><b ${tt("Fix")}</b><p ${tt(f.fix)}</p></div>
             </li>`).join("")}
         </ul>
     `;
@@ -673,8 +687,11 @@ function renderProduct(p) {
         .filter(s => p.counts[s])
         .map(s => `<span class="pill sev-${s.toLowerCase()}" ${tt(`${p.counts[s]} ${s.toLowerCase()}`)}</span>`).join("");
     const head = `
-        <h5>${esc(productName(p))}${p.client ? ` <span class="pill" ${tt("Browser library")}</span>` : ""}</h5>
-        <div class="deep-counts">${life}${counts}</div>
+        <div class="product-head">
+            <h5>${esc(productName(p))}</h5>
+            ${p.client ? `<span class="pill" ${tt("Browser library")}</span>` : ""}${life}
+            <div class="deep-counts">${counts}</div>
+        </div>
     `;
     if (p.error) return `<div class="deep-product">${head}${errorHtml(p.error)}</div>`;
     if (!p.total) {
@@ -763,9 +780,10 @@ function renderCVE(c) {
     const sev = /^[A-Z]+$/.test(c.severity) ? c.severity.toLowerCase() : "unknown";
     return `
         <li class="cve-item">
+            <div class="cve-score sev-${sev}"><b>${c.score ? c.score.toFixed(1) : "?"}</b><span ${tt(sev)}</span></div>
+            <div class="cve-main">
             <div class="cve-head">
                 <a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(c.id)}" target="_blank" rel="noopener noreferrer">${esc(c.id)}</a>
-                <span class="pill sev-${sev}" ${tt(`${c.score ? `${c.score.toFixed(1)} ` : ""}${sev}`)}</span>
                 ${c.kev ? `<span class="pill sev-critical" ${tip("CISA Known Exploited Vulnerabilities")} ${tt("Exploited in the wild")}</span>` : ""}
                 ${c.epss ? `<span class="pill" ${tip("Probability of exploitation in the next 30 days")}>EPSS ${c.epss > 0.999 ? "&gt;99.9" : esc((c.epss * 100).toFixed(1))}%</span>` : ""}
                 ${c.fixed_in ? `<span class="pill pill-ok" ${tt(`Fixed in ${c.fixed_in}`)}</span>` : ""}
@@ -774,6 +792,7 @@ function renderCVE(c) {
             </div>
             <p lang="en">${esc(c.summary)}</p>
             ${cveExploit(c)}
+            </div>
         </li>
     `;
 }

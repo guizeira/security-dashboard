@@ -93,6 +93,7 @@ const I18n = (() => {
         "Starts after the scan": "Começa após o scan",
         "Try again": "Tentar de novo",
         "View report": "Ver relatório",
+        "Close report": "Fechar relatório",
         "Starting...": "Iniciando...",
         "Waiting for the previous analysis...": "Aguardando a análise anterior...",
         "Waiting for the port scan to finish...": "Aguardando o fim do scan de portas...",
