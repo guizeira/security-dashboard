@@ -34,8 +34,8 @@ type CVE struct {
 	EPSS        float64 `json:"epss"`        // probability of exploitation in 30 days
 	Conditional bool    `json:"conditional"` // also depends on platform or configuration
 	FixedIn     string  `json:"fixed_in"`
-	// Filled only on an opt-in "deep exploitability" request. Describe the
-	// flaw and point to published material; they never probe the target.
+	// Exploitability detail: describes the flaw and points to published
+	// material; it never probes the target.
 	Vector   string   `json:"vector,omitempty"`   // CVSS base vector string
 	Exploits []string `json:"exploits,omitempty"` // references NVD tags as Exploit
 	Patches  []string `json:"patches,omitempty"`  // references NVD tags as Patch

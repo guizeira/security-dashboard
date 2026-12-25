@@ -174,8 +174,6 @@ const I18n = (() => {
         "CISA Known Exploited Vulnerabilities": "Lista de vulnerabilidades exploradas da CISA",
         "Probability of exploitation in the next 30 days": "Probabilidade de exploração nos próximos 30 dias",
         "Conditional": "Condicional",
-        "Deep exploitability check": "Verificação de explorabilidade",
-        "Describes the flaw and links to published material. It does not run anything against the target.": "Descreve a falha e aponta material publicado. Não executa nada contra o alvo.",
         "Exploitability": "Explorabilidade",
         "Low": "Baixo",
         "High": "Alto",

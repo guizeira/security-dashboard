@@ -409,7 +409,7 @@ function loadHTTP(target) {
 // One session per scanned target. Reports are kept so switching between
 // ports is instant, and requests run one at a time in the order asked.
 function newDeepSession() {
-    return { ready: false, failed: false, exploit: false, queue: [], running: null, source: null, step: "", selected: null, results: new Map() };
+    return { ready: false, failed: false, queue: [], running: null, source: null, step: "", selected: null, results: new Map() };
 }
 
 let deep = newDeepSession();
@@ -429,10 +429,6 @@ function portsCard() {
                     <span class="ports-count" id="ports-count" role="status" ${tt("Scanning...")}</span>
                 </div>
                 <div class="ports-tools">
-                    <label class="switch" ${tip("Describes the flaw and links to published material. It does not run anything against the target.")}>
-                        <input type="checkbox" id="deep-exploit">
-                        <span ${tt("Deep exploitability check")}</span>
-                    </label>
                     <button type="button" class="btn-deep" id="deep-all" hidden>
                         ${icon("layers")} <span ${tt("Analyze all")}</span>
                     </button>
@@ -526,21 +522,6 @@ function paintPanel() {
     panel.innerHTML = `<h3 class="deep-title" ${tt(`Port ${port}`)}</h3>${html}`;
 }
 
-// Ticking the box changes what the server sends, so cached reports are
-// dropped and the open port is analyzed again.
-function setExploit(on) {
-    deep.exploit = on;
-    deep.results.clear();
-    deep.queue = [];
-    if (deep.running && deep.source) {
-        deep.source.close();
-        deep.running = null;
-    }
-    if (deep.selected) enqueueDeep([deep.selected]);
-    paintTiles();
-    paintPanel();
-}
-
 function selectPort(port) {
     deep.selected = port;
     const result = deep.results.get(port);
@@ -574,7 +555,7 @@ function pumpDeep() {
 }
 
 function runDeep(session, port, attempt) {
-    const source = new EventSource(`/api/deep-scan?target=${encodeURIComponent(currentTarget)}&port=${encodeURIComponent(port)}${deep.exploit ? "&deep=1" : ""}`);
+    const source = new EventSource(`/api/deep-scan?target=${encodeURIComponent(currentTarget)}&port=${encodeURIComponent(port)}`);
     session.source = source;
     let finished = false;
     const finish = (result) => {
@@ -759,7 +740,7 @@ function refLinks(label, urls) {
         .map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer nofollow">${i + 1}</a>`).join(" ")}</p>`;
 }
 
-// Opt-in detail: how reachable the flaw is and where published material
+// How reachable the flaw is and where published material
 // lives. Built only from public databases, never by probing the target.
 function cveExploit(c) {
     if (!c.vector && !c.exploits && !c.patches) return "";
@@ -796,10 +777,6 @@ function renderCVE(c) {
         </li>
     `;
 }
-
-document.getElementById("results").addEventListener("change", (e) => {
-    if (e.target.id === "deep-exploit") setExploit(e.target.checked);
-});
 
 document.getElementById("results").addEventListener("click", (e) => {
     const btn = e.target.closest("button");
