@@ -108,7 +108,9 @@ func StreamDeep(c *fiber.Ctx) error {
 	if !ok {
 		return SSEError(c, "invalid port")
 	}
-	t, err := ResolveTarget(c.UserContext(), c.Query("target"))
+	raw := c.Query("target")
+	LogAccess(ClientIP(c), c.Path(), raw)
+	t, err := ResolveTarget(c.UserContext(), raw)
 	if err != nil {
 		return SSEError(c, err.Error())
 	}

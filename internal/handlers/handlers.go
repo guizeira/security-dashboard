@@ -57,6 +57,7 @@ func parseTarget(c *fiber.Ctx) (*Target, error) {
 	if err := c.BodyParser(req); err != nil {
 		return nil, c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid payload"})
 	}
+	LogAccess(ClientIP(c), c.Path(), req.Target)
 	t, err := ResolveTarget(c.UserContext(), req.Target)
 	if err != nil {
 		return nil, c.Status(targetErrorStatus(err)).JSON(fiber.Map{"error": err.Error()})
@@ -84,6 +85,7 @@ func LookupDNS(c *fiber.Ctx) error {
 	if err := c.BodyParser(req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid payload"})
 	}
+	LogAccess(ClientIP(c), c.Path(), req.Target)
 	// DNS only issues queries, so private answers are fine to show here.
 	host, err := NormalizeTarget(req.Target)
 	if err != nil {
@@ -339,12 +341,14 @@ func SSEError(c *fiber.Ctx, msg string) error {
 }
 
 func StreamScan(c *fiber.Ctx) error {
-	t, err := ResolveTarget(c.UserContext(), c.Query("target"))
+	raw := c.Query("target")
+	client := ClientIP(c)
+	LogAccess(client, c.Path(), raw)
+	t, err := ResolveTarget(c.UserContext(), raw)
 	if err != nil {
 		return SSEError(c, err.Error())
 	}
 
-	client := ClientIP(c)
 	if err := scans.acquire(client); err != nil {
 		return SSEError(c, err.Error())
 	}
