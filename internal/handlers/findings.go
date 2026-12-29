@@ -35,7 +35,7 @@ func observed(sev, title, detail, fix string) Finding {
 // TLS
 // ======================================================
 
-func tlsFindings(versions []tlsVersion, weak []string, cert *certInfo, edge bool) []Finding {
+func tlsFindings(versions []tlsVersion, weak []string, cert *certInfo, edge, isIP bool) []Finding {
 	var out []Finding
 	legacy := []string{}
 	for _, v := range versions {
@@ -62,7 +62,15 @@ func tlsFindings(versions []tlsVersion, weak []string, cert *certInfo, edge bool
 	case cert.DaysLeft < 0:
 		out = append(out, observed("critical", "Certificate expired", "It expired on "+cert.NotAfter+".", "Renew the certificate."))
 	case !cert.Trusted:
-		out = append(out, observed("high", "Certificate not trusted", cert.Problem+".", "Install a certificate from a public CA that covers this hostname, with its full chain."))
+		sev, fix := "high", "Install a certificate from a public CA that covers this hostname, with its full chain."
+		if isIP {
+			// Public CAs don't issue certs for bare IPs. Hitting an IP directly
+			// typically reaches a reverse proxy's default/fallback cert; real
+			// users visit the domain, which has a trusted certificate.
+			sev = "low"
+			fix = "Expected on IP targets: public CAs do not issue certificates for bare IPs. Scan the domain name, or restrict :443 to known upstreams (e.g. Cloudflare) so direct-IP probes are refused."
+		}
+		out = append(out, observed(sev, "Certificate not trusted", cert.Problem+".", fix))
 	case cert.DaysLeft < 15:
 		out = append(out, observed("high", fmt.Sprintf("Certificate expires in %d days", cert.DaysLeft), "It expires on "+cert.NotAfter+".", "Check why automatic renewal has not run."))
 	}
@@ -308,9 +316,14 @@ func productFindings(p productReport) []Finding {
 		detail = strings.TrimSuffix(detail, "Matched by version, not tested.") + "The distribution has not released fixes for them."
 		upgrade = "Follow the distribution's security advisories."
 	case p.Distro:
-		// Backported fixes keep the version number, so stay cautious.
-		if severityRank[worst] < severityRank["medium"] {
+		// Backported fixes keep the version number, so a version-only match on
+		// a distribution package is too uncertain to raise alarm. KEV-exploited
+		// CVEs stay at medium (still worth attention); the rest drop to low.
+		switch {
+		case kev > 0 && severityRank[worst] < severityRank["medium"]:
 			worst = "medium"
+		case kev == 0:
+			worst = "low"
 		}
 		detail += " It is probably a distribution package, which may already be patched."
 		upgrade = "Install pending system updates and check the distribution's security advisories."

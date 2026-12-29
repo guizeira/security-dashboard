@@ -345,7 +345,7 @@ func deepScan(ctx context.Context, t *Target, port int, step func(string)) (deep
 		if !slices.ContainsFunc(r.TLS, func(v tlsVersion) bool { return v.Enabled }) {
 			r.TLS = nil
 		}
-		add(tlsFindings(r.TLS, weak, r.Cert, r.Edge)...)
+		add(tlsFindings(r.TLS, weak, r.Cert, r.Edge, t.IsIP())...)
 	}
 
 	if len(products) > maxProducts {
