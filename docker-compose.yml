@@ -1,0 +1,40 @@
+# security.gfonseca.site atrás do Traefik da vps-edge.
+name: security-dashboard
+
+services:
+  security-dashboard:
+    build:
+      context: /root/git/security-dashboard
+    image: prod-security-dashboard
+    container_name: security-dashboard
+    restart: always
+    mem_limit: 256m
+    cpus: 1.0
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    environment:
+      ACCESS_LOG_PATH: /var/log/security-dashboard/access.log
+
+    volumes:
+      - /root/prod/security-dashboard-logs:/var/log/security-dashboard
+
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=prod_app_network"
+      - "traefik.http.routers.security-dashboard.rule=Host(`security.${DOMAIN}`)"
+      - "traefik.http.routers.security-dashboard.entrypoints=websecure"
+      - "traefik.http.routers.security-dashboard.tls.certresolver=le"
+      - "traefik.http.services.security-dashboard.loadbalancer.server.port=8080"
+
+    networks:
+      prod_app_network:
+        ipv4_address: 172.25.0.130
+
+networks:
+  prod_app_network:
+    external: true
