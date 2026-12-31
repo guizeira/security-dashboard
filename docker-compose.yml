@@ -3,9 +3,8 @@ name: security-dashboard
 
 services:
   security-dashboard:
-    build:
-      context: /root/git/security-dashboard
-    image: prod-security-dashboard
+    image: ghcr.io/guizeira/security-dashboard:latest
+    pull_policy: always
     container_name: security-dashboard
     restart: always
     mem_limit: 256m
