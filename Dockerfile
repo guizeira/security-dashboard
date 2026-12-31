@@ -10,7 +10,7 @@ COPY . .
 RUN go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/security-dashboard .
 
 # ===== RUNTIME STAGE =====
-FROM alpine:3.21
+FROM alpine:3.25
 
 # nmap runs unprivileged (TCP connect scan); no root or raw sockets needed.
 RUN apk add --no-cache ca-certificates nmap nmap-scripts wget \
