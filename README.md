@@ -10,6 +10,9 @@
 [![Nmap](https://img.shields.io/badge/Nmap-Powered-7C3AED?style=for-the-badge)](https://nmap.org/)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)](LICENSE)
 
+[![CI](https://github.com/guizeira/security-dashboard/actions/workflows/ci.yml/badge.svg)](https://github.com/guizeira/security-dashboard/actions/workflows/ci.yml)
+[![Security](https://github.com/guizeira/security-dashboard/actions/workflows/security.yml/badge.svg)](https://github.com/guizeira/security-dashboard/actions/workflows/security.yml)
+
 <br />
 
 <img src="docs/preview.png" alt="Gfonseca Security dashboard preview" width="92%" />
